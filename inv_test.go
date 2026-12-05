@@ -5,6 +5,10 @@ package sley
 
 import (
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"math"
 	"math/rand"
 	"os"
@@ -626,6 +630,74 @@ func TestInv_NoFusedMultiplyAdd(t *testing.T) {
 				t.Errorf("%v: a fused multiply-add: %s", target, strings.TrimSpace(line))
 			}
 		}
+	}
+}
+
+// TestInv_StandardLibraryOnly: sley depends on nothing outside Go's
+// standard library, tests included (asked of the toolchain with go list).
+func TestInv_StandardLibraryOnly(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "-test", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./...").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range strings.Fields(string(out)) {
+		// The package itself and its test variants ("…/sley […]", "…/sley_test", "…/sley.test").
+		if p != "github.com/heedle-ai/sley" && !strings.HasPrefix(p, "github.com/heedle-ai/sley_test") && !strings.HasPrefix(p, "github.com/heedle-ai/sley.test") && !strings.HasPrefix(p, "[") {
+			t.Errorf("non-standard dependency: %s", p)
+		}
+	}
+}
+
+// The signatures other modules build against. This doesn't compile if one
+// changes.
+var (
+	_ func(a, b string, max int) (d int, within bool)          = Distance
+	_ func(a, b []string) ([]Edit, error)                      = Diff
+	_ func(n, m int, score func(i, j int) int) ([]Pair, error) = Align
+	_ func(pattern, text string) (score int, positions []int)  = Score
+	_ func(query string, docs []Doc, limit int) ([]Hit, error) = Rank
+	_ error                                                    = ErrTooBig
+	_                                                          = Edit{Op: Op(0), A: 0, B: 0}
+	_                                                          = Pair{A: 0, B: 0}
+	_                                                          = Doc{ID: "", Text: ""}
+	_                                                          = Hit{ID: "", Score: 0.0}
+)
+
+// TestInv_ExportedNamesAreFrozen: the package exports exactly the names
+// frozen in roadmap 12.1, with the limits and the Op values they had.
+// Nothing is renamed or removed, and nothing is added unnoticed: Assign
+// goes in only if roadmap 12.2 turns out to need it, and then here too.
+func TestInv_ExportedNamesAreFrozen(t *testing.T) {
+	want := strings.Fields("Align Delete Diff Distance Doc Edit ErrTooBig Hit Insert Keep MaxCells MaxDistanceRunes MaxDocs MaxPattern MaxRankBytes MaxText Op Pair Rank Score")
+	pkgs, err := parser.ParseDir(token.NewFileSet(), ".", func(f fs.FileInfo) bool { return !strings.HasSuffix(f.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, file := range pkgs["sley"].Files {
+		for name, object := range file.Scope.Objects {
+			if ast.IsExported(name) && object.Kind != ast.Bad {
+				got = append(got, name)
+			}
+		}
+		for _, d := range file.Decls {
+			if f, ok := d.(*ast.FuncDecl); ok && f.Recv != nil && f.Name.IsExported() {
+				got = append(got, "method "+f.Name.Name)
+			}
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the package exports %v; the frozen names are %v", got, want)
+	}
+	if Keep != 0 || Delete != 1 || Insert != 2 {
+		t.Errorf("Keep, Delete, Insert = %d, %d, %d; frozen as 0, 1, 2", Keep, Delete, Insert)
+	}
+	if MaxDistanceRunes != 1024 || MaxCells != 4<<20 || MaxPattern != 64 || MaxText != 1024 || MaxDocs != 10000 || MaxRankBytes != 16<<20 {
+		t.Error("a limit has changed; they are frozen with the signatures")
+	}
+	if ErrTooBig == nil || ErrTooBig.Error() != "sley: input too big" {
+		t.Errorf("ErrTooBig = %v", ErrTooBig)
 	}
 }
 
