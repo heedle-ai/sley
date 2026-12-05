@@ -4,7 +4,10 @@ package sley
 // possibility, with none of the function's own reasoning. They are only
 // usable on small inputs, which is where the fuzz tests use them.
 
-import "math/rand"
+import (
+	"math/rand"
+	"unicode"
+)
 
 // bruteDistance is Distance's definition, searched breadth first: the
 // fewest single edits (insert a rune, delete one, substitute one, swap two
@@ -254,4 +257,97 @@ func scoresFrom(data []byte, m int) func(i, j int) int {
 			return int(b % 4)
 		}
 	}
+}
+
+// bruteScore is Score's definition, by trying every way pattern's runes can
+// be found, in order, among the first MaxText runes of text. Each way is
+// scored rune by rune as Score's comment says, and the best is taken; of
+// equal bests, the one whose last rune is latest, then the one before it,
+// and so on back.
+func bruteScore(pattern, text string) (int, []int) {
+	var p, t []rune
+	for _, r := range pattern {
+		p = append(p, unicode.ToLower(r))
+	}
+	for _, r := range text {
+		if len(t) < MaxText {
+			t = append(t, r)
+		}
+	}
+	if len(p) == 0 || len(p) > MaxPattern {
+		return 0, nil
+	}
+	wordStart := func(j int) bool {
+		if j == 0 {
+			return true
+		}
+		before := t[j-1]
+		return !(unicode.IsLetter(before) || unicode.IsDigit(before)) || (unicode.IsLower(before) && unicode.IsUpper(t[j]))
+	}
+	value := func(at []int) (sum int) {
+		for i, j := range at {
+			switch {
+			case i > 0 && j == at[i-1]+1:
+				sum += 16 + 12
+			case wordStart(j):
+				sum += 16 + 8
+			default:
+				sum += 16
+			}
+			if i > 0 {
+				sum -= j - at[i-1] - 1
+			}
+		}
+		return sum
+	}
+	later := func(a, b []int) bool { // a's runes are later than b's, from the last back
+		for i := len(a) - 1; i >= 0; i-- {
+			if a[i] != b[i] {
+				return a[i] > b[i]
+			}
+		}
+		return false
+	}
+	var best []int
+	bestValue := 0
+	var try func(at []int)
+	try = func(at []int) {
+		if len(at) == len(p) {
+			if v := value(at); best == nil || v > bestValue || (v == bestValue && later(at, best)) {
+				best, bestValue = append([]int{}, at...), v
+			}
+			return
+		}
+		from := 0
+		if len(at) > 0 {
+			from = at[len(at)-1] + 1
+		}
+		for j := from; j < len(t); j++ {
+			if unicode.ToLower(t[j]) == p[len(at)] {
+				try(append(at, j))
+			}
+		}
+	}
+	try(nil)
+	if best == nil {
+		return 0, nil
+	}
+	return max(bestValue, 1), best
+}
+
+// folded is the first n runes of s, each folded onto one of the runes of
+// onto: small letters, capitals, digits and gaps, so that fuzzed strings
+// have word starts, runs and repeats.
+func folded(s string, n int, onto string) string {
+	out, runes := []rune{}, []rune(onto)
+	for _, r := range s {
+		if len(out) == n {
+			break
+		}
+		if r < 0 {
+			r = -r
+		}
+		out = append(out, runes[int(r)%len(runes)])
+	}
+	return string(out)
 }

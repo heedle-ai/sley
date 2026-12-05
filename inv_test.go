@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // allocated is how many bytes f allocates.
@@ -309,6 +311,63 @@ func TestInv_AlignKeepsOneByteAPair(t *testing.T) {
 	})
 	if limit := uint64(MaxCells + MaxCells/4); n > limit {
 		t.Errorf("Align at the limit allocated %d bytes; want under %d", n, limit)
+	}
+}
+
+// TestInv_ScoreReadsOnlyItsLimits: a pattern of MaxPattern runes is
+// matched and one rune more matches nothing; only the first MaxText runes
+// of a text are searched; and neither a pattern too long in bytes nor the
+// rest of a long text is ever read.
+func TestInv_ScoreReadsOnlyItsLimits(t *testing.T) {
+	// At both limits, with every rune the same: the most ways to match.
+	pattern, text := strings.Repeat("a", MaxPattern), strings.Repeat("a", MaxText)
+	score, positions := Score(pattern, text)
+	if want := 16 + 8 + (MaxPattern-1)*(16+12); score != want || len(positions) != MaxPattern || positions[0] != 0 || positions[MaxPattern-1] != MaxPattern-1 {
+		t.Errorf("at the limits: Score = %d, %v; want %d for the run at the start", score, positions, want)
+	}
+	if score, positions := Score(pattern+"a", text); score != 0 || positions != nil {
+		t.Errorf("a pattern one rune over the limit: Score = %d, %v; want 0, none", score, positions)
+	}
+	// The limits are in runes, not bytes.
+	if score, positions := Score(strings.Repeat("𝄞", MaxPattern), strings.Repeat("𝄞", MaxText)); score == 0 || len(positions) != MaxPattern {
+		t.Errorf("%d four-byte runes: Score = %d, %v", MaxPattern, score, positions)
+	}
+	long := strings.Repeat("a", MaxText-1)
+	if score, positions := Score("b", long+"b"); score == 0 || positions[0] != MaxText-1 {
+		t.Errorf("the last rune within the limit: Score = %d, %v; want a match at %d", score, positions, MaxText-1)
+	}
+	if score, positions := Score("b", long+"ab"); score != 0 || positions != nil {
+		t.Errorf("the first rune past the limit: Score = %d, %v; want 0, none", score, positions)
+	}
+
+	// Runes of every width either side of the limit, and bytes that are no
+	// rune at all: the first MaxText runes are found by cutting the text's
+	// bytes, and the cut must never change them.
+	for _, c := range []struct{ pattern, text string }{
+		{"b", strings.Repeat("𝄞", MaxText-1) + "b"},
+		{"b", strings.Repeat("𝄞", MaxText) + "b"},
+		{"𝄢", strings.Repeat("𝄞", MaxText-1) + "𝄢"}, // the last rune within the limit ends on the last byte read
+		{"𝄢", strings.Repeat("𝄞", MaxText) + "𝄢"},
+		{"𝄞", strings.Repeat("a", MaxText-1) + "𝄞"},
+		{"𝄞", strings.Repeat("a", MaxText) + "𝄞"},
+		{"é", strings.Repeat("a", utf8.UTFMax*MaxText-1) + "é"},
+		{"é𝄞", strings.Repeat("é𝄞a", MaxText/3) + "é𝄞"},
+		{"\xff", strings.Repeat("\xf0\x9d", MaxText/2-1) + "\xf0\x9d\x84"},
+		{"ab", strings.Repeat("日", MaxText-2) + "a\xf0b" + strings.Repeat("ab", 2000)},
+	} {
+		score, positions := Score(c.pattern, c.text)
+		if wantScore, want := refScore(c.pattern, c.text); score != wantScore || !slices.Equal(positions, want) {
+			t.Errorf("Score(%q, a text of %d bytes) = %d, %v; reading the whole text gives %d, %v", c.pattern, len(c.text), score, positions, wantScore, want)
+		}
+	}
+
+	huge := strings.Repeat("a", 64<<20)
+	if n := testing.AllocsPerRun(5, func() { Score(huge, "a") }); n != 0 {
+		t.Errorf("a 64 MiB pattern cost %v allocations; it must be refused unread", n)
+	}
+	const tables = 1 << 20 // two tables of MaxPattern by MaxText cells of 4 bytes are 512 KiB
+	if n := allocated(func() { Score(pattern, huge) }); n > tables {
+		t.Errorf("a 64 MiB text allocated %d bytes; only its first %d runes may be read, under %d bytes", n, MaxText, tables)
 	}
 }
 
