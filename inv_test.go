@@ -4,9 +4,11 @@ package sley
 // limit rather than run on, and does no more work than its limit allows.
 
 import (
+	"bytes"
 	"math"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -368,6 +371,261 @@ func TestInv_ScoreReadsOnlyItsLimits(t *testing.T) {
 	const tables = 1 << 20 // two tables of MaxPattern by MaxText cells of 4 bytes are 512 KiB
 	if n := allocated(func() { Score(pattern, huge) }); n > tables {
 		t.Errorf("a 64 MiB text allocated %d bytes; only its first %d runes may be read, under %d bytes", n, MaxText, tables)
+	}
+}
+
+// TestInv_RankAnswersTooBigPastItsLimits: Rank answers for MaxDocs
+// documents and for MaxRankBytes of query, IDs and text together, and
+// answers ErrTooBig for one document or one byte more, without reading
+// any of it.
+func TestInv_RankAnswersTooBigPastItsLimits(t *testing.T) {
+	tooBig := func(name, query string, docs []Doc) {
+		t.Helper()
+		if hits, err := Rank(query, docs, 0); err != ErrTooBig || hits != nil {
+			t.Errorf("%s: Rank = %d hits, %v; want none, ErrTooBig", name, len(hits), err)
+		}
+		if n := testing.AllocsPerRun(3, func() { Rank(query, docs, 0) }); n != 0 {
+			t.Errorf("%s: %v allocations before answering ErrTooBig; want none", name, n)
+		}
+	}
+	docs := make([]Doc, MaxDocs+1)
+	for i := range docs {
+		docs[i] = Doc{strconv.Itoa(i), "tiles in lisbon"}
+	}
+	if hits, err := Rank("tiles", docs[:MaxDocs], 0); err != nil || len(hits) != MaxDocs {
+		t.Errorf("%d documents: %d hits, %v; want them all", MaxDocs, len(hits), err)
+	}
+	tooBig("one document over", "tiles", docs)
+
+	// Exactly MaxRankBytes: a query, an ID and the rest in one text.
+	query, id := "tiles lisbon", "the-id"
+	text := strings.Repeat("tiles in lisbon ", MaxRankBytes/16)[:MaxRankBytes-len(query)-len(id)]
+	if hits, err := Rank(query, []Doc{{id, text}}, 0); err != nil || len(hits) != 1 {
+		t.Errorf("%d bytes in all: %d hits, %v; want 1, nil", MaxRankBytes, len(hits), err)
+	}
+	tooBig("one byte of text over", query, []Doc{{id, text + "x"}})
+	tooBig("one byte of ID over", query, []Doc{{id + "x", text}})
+	tooBig("one byte of query over", query+"x", []Doc{{id, text}})
+	tooBig("one byte over, in a second document", query, []Doc{{id, text}, {"", "x"}})
+	tooBig("a query too big on its own", strings.Repeat("a ", MaxRankBytes/2)+"a", nil)
+	tooBig("IDs too big on their own", "a", []Doc{{strings.Repeat("i", MaxRankBytes), ""}, {"i", ""}})
+}
+
+// TestInv_RankWorkFollowsTheText: Rank reads each document once and keeps
+// only counts. Sixteen megabytes of one-letter words, the most words a
+// text can hold, cost a few kilobytes (the first version made a lower-case
+// copy and slices of eight million words, allocating 960 MB). And ten
+// thousand documents cost little more than one when the query is long and
+// none holds a word of it (the first version asked every document about
+// every word of the query, half a billion look-ups here: 3.7 s against
+// 45 ms, and no limit on the query to stop it being longer).
+func TestInv_RankWorkFollowsTheText(t *testing.T) {
+	text := strings.Repeat("a b ", (MaxRankBytes-8)/4)
+	var hits []Hit
+	var err error
+	n := allocated(func() { hits, err = Rank("b c", []Doc{{"one", text}}, 0) })
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("Rank = %v, %v; want one hit", hits, err)
+	}
+	const limit = 64 << 10
+	if n > limit {
+		t.Errorf("a text of %d words allocated %d bytes; want under %d", len(text)/2, n, limit)
+	}
+	// The same of a query: a word said four million times is one word.
+	query, half := strings.Repeat("b c ", MaxRankBytes/8), strings.Repeat("a b ", MaxRankBytes/8-2)
+	n = allocated(func() { hits, err = Rank(query, []Doc{{"one", half}}, 0) })
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("Rank = %v, %v; want one hit", hits, err)
+	}
+	if n > limit {
+		t.Errorf("a query of %d words, two of them different, allocated %d bytes; want under %d", len(query)/2, n, limit)
+	}
+
+	var long strings.Builder // a query of 50,000 different words
+	for i := 0; i < 50000; i++ {
+		long.WriteString("q" + strconv.Itoa(i) + " ")
+	}
+	docs := make([]Doc, MaxDocs)
+	for i := range docs {
+		docs[i] = Doc{strconv.Itoa(i), "tiles in lisbon"}
+	}
+	least := func(docs []Doc) time.Duration { // the least of three: one slow run in three is the machine's doing
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			if hits, err := Rank(long.String(), docs, 0); err != nil || hits != nil {
+				t.Fatalf("Rank = %d hits, %v; want none", len(hits), err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	one, all := least(docs[:1]), least(docs)
+	if all > 5*one+250*time.Millisecond {
+		t.Errorf("%d documents took %v and one took %v: the work must follow the text, not documents times query words", MaxDocs, all, one)
+	}
+}
+
+// TestInv_RankIsTheSameOnEveryPlatform: these scores are the same bits on
+// linux/amd64, linux/arm64 and darwin/arm64. The first corpus is the one
+// that told the platforms apart: five documents that all hold the word,
+// for which math.Log(1 + 0.5/5.5) ends ...21 on amd64 and ...20 on arm64,
+// so the first version's scores differed in the last bit for four of the
+// five.
+func TestInv_RankIsTheSameOnEveryPlatform(t *testing.T) {
+	type hit struct {
+		id   string
+		bits uint64
+	}
+	check := func(query string, docs []Doc, want []hit) {
+		t.Helper()
+		hits, err := Rank(query, docs, 0)
+		if err != nil || len(hits) != len(want) {
+			t.Fatalf("Rank(%q) = %v, %v; want %d hits", query, hits, err, len(want))
+		}
+		for i, h := range hits {
+			if h.ID != want[i].id || math.Float64bits(h.Score) != want[i].bits {
+				t.Errorf("Rank(%q) on %s/%s: hit %d is %s %#016x (%v); want %s %#016x", query, runtime.GOOS, runtime.GOARCH, i, h.ID, math.Float64bits(h.Score), h.Score, want[i].id, want[i].bits)
+			}
+		}
+	}
+	check("tiles", []Doc{{"a", "tiles"}, {"b", "tiles in lisbon"}, {"c", "more tiles"}, {"d", "tiles tiles"}, {"e", "the tiles of porto"}}, []hit{
+		{"d", 0x3fc01130be2ae0c1},
+		{"a", 0x3fbd41b0a2df4531},
+		{"c", 0x3fb7e79fef398cd4},
+		{"b", 0x3fb4354a8055995c},
+		{"e", 0x3fb180708600fdf6},
+	})
+	check("Lisbon TILES tiles guide", []Doc{
+		{"lisbon-tiles", "Tiles in Lisbon: the best azulejo museums"},
+		{"porto-weather", "Weather in Porto this week"},
+		{"lisbon-food", "Lisbon food guide, with a note on tiles and more tiles"},
+		{"tile-making", "How tiles are made: clay, glaze, kiln. Tiles, tiles, tiles."},
+		{"lisbon-trams", "Tram 28 crosses Lisbon from Martim Moniz to Campo de Ourique"},
+		{"empty", ""},
+		{"café", "Um café em Lisboa, perto dos azulejos (tiles) da estação"},
+	}, []hit{
+		{"lisbon-food", 0x4006b04ca90b0822},
+		{"lisbon-tiles", 0x3ff750dc3386787c},
+		{"tile-making", 0x3feda365ab4ed817},
+		{"lisbon-trams", 0x3fe6874045c81e45},
+		{"café", 0x3fe06bd401822b9e},
+	})
+}
+
+// TestInv_LnIsTheSameOnEveryPlatform: the logarithm Rank uses gives these
+// bits everywhere. The first table is by documents and documents holding
+// the word, as Rank asks; the second by the number itself, with the
+// square root of two, where the reduction changes over.
+func TestInv_LnIsTheSameOnEveryPlatform(t *testing.T) {
+	for _, c := range []struct {
+		docs, holding int
+		want          uint64
+	}{
+		{1, 0, 0x3ff62e42fefa39ef},
+		{1, 1, 0x3fd269621134db92},
+		{2, 1, 0x3fe62e42fefa39ef},
+		{3, 1, 0x3fef62f40794a7ba},
+		{5, 5, 0x3fb64660aa8ce621}, // ...20 by math.Log on arm64
+		{7, 3, 0x3fea74269f84330e},
+		{10, 2, 0x3ff7b4a6f68dfe5c},
+		{12, 12, 0x3fa414bcc0a3665d},
+		{50, 1, 0x400c35fc81b90df6},
+		{100, 37, 0x3fefb47762c7d092},
+		{1000, 17, 0x40102fabd33c45bf},
+		{4096, 1, 0x401fa6723dab72b6},
+		{9999, 5000, 0x3fe62d714a92072f},
+		{10000, 0, 0x4023cea306eb7be0},
+		{10000, 1, 0x40219c25b795db7f},
+		{10000, 10000, 0x3f0a366214537e82},
+	} {
+		x := 1 + (float64(c.docs)-float64(c.holding)+0.5)/(float64(c.holding)+0.5)
+		if got := math.Float64bits(ln(x)); got != c.want {
+			t.Errorf("%s/%s: ln for %d of %d documents is %#016x; want %#016x", runtime.GOOS, runtime.GOARCH, c.holding, c.docs, got, c.want)
+		}
+	}
+	for _, c := range []struct{ x, want uint64 }{
+		{0x3ff0000000000000, 0x0000000000000000}, // 1
+		{0x4000000000000000, 0x3fe62e42fefa39ef}, // 2
+		{0x3ff6a09e667f3bcd, 0x3fd62e42fefa39f0}, // the square root of 2
+		{0x3ff8000000000000, 0x3fd9f323ecbf984c}, // 1.5
+		{0x4008000000000000, 0x3ff193ea7aad030a}, // 3
+		{0x4010000000000000, 0x3ff62e42fefa39ef}, // 4
+		{0x4090000000000000, 0x401bb9d3beb8c86b}, // 1024
+		{0x40d3884000000000, 0x4023ce9c7952f6cc}, // 20001
+		{0x41e6a09e667f3bcd, 0x4035d589f2fe5108}, // the square root of 2, times 2 to the 31: ...07 if the reduction changed over one number later
+	} {
+		if got := math.Float64bits(ln(math.Float64frombits(c.x))); got != c.want {
+			t.Errorf("%s/%s: ln(%v) is %#016x; want %#016x", runtime.GOOS, runtime.GOARCH, math.Float64frombits(c.x), got, c.want)
+		}
+	}
+}
+
+// TestInv_LnAgreesWithMathLog: ln is the logarithm. Over the numbers Rank
+// asks for (every count of holders for up to 200 documents, for MaxDocs,
+// and for a spread between) it is within one unit in the last place of
+// math.Log on every platform; and on amd64, where math.Log is assembly
+// that rounds after every operation as ln does, it is math.Log to the bit.
+// So on amd64 Rank's scores are those of the first version, which called
+// math.Log. (Run once over all 50,015,000 such numbers: no difference on
+// amd64; on arm64 601,947 differ, each by one unit.)
+func TestInv_LnAgreesWithMathLog(t *testing.T) {
+	checked := 0
+	check := func(x float64) {
+		got, want := math.Float64bits(ln(x)), math.Float64bits(math.Log(x))
+		apart := max(got, want) - min(got, want)
+		if apart > 1 || (runtime.GOARCH == "amd64" && apart != 0) {
+			t.Fatalf("%s: ln(%v) = %#016x, math.Log gives %#016x", runtime.GOARCH, x, got, want)
+		}
+		checked++
+	}
+	for docs := 1; docs <= MaxDocs; docs++ {
+		if docs > 200 && docs != MaxDocs && docs%97 != 0 {
+			continue
+		}
+		for holding := 0; holding <= docs; holding++ {
+			check(1 + (float64(docs)-float64(holding)+0.5)/(float64(holding)+0.5))
+		}
+	}
+	for _, x := range []float64{1, 2, math.Sqrt2, 1.5, 3, 1024, 20001} {
+		check(x)
+	}
+	if checked < 500000 {
+		t.Errorf("only %d logarithms checked", checked)
+	}
+}
+
+// TestInv_NoFusedMultiplyAdd: the compiler builds this package without a
+// single fused multiply-add, for arm64 and for amd64 at the level that has
+// them. A fused multiply-add rounds once where a multiplication and an
+// addition round twice, so code with one gives other answers than code
+// without. Every product in Rank and ln is wrapped in float64() to forbid
+// it; this checks none was missed, and that none is added later.
+func TestInv_NoFusedMultiplyAdd(t *testing.T) {
+	fused := regexp.MustCompile(`\bV?FN?M(ADD|SUB)[0-9A-Z]*\b`)
+	// What the compiler prints for math.Log on arm64, and for a*b+c on amd64 v3.
+	for _, line := range []string{"FMADDD\tF7, F6, F5, F6", "FNMSUBD\tF1, F3, F5, F3", "VFMADD231SD\tX2, X1, X0"} {
+		if !fused.MatchString(line) {
+			t.Fatalf("the pattern doesn't know %q for a fused multiply-add", line)
+		}
+	}
+	for _, target := range [][]string{{"GOARCH=arm64"}, {"GOARCH=amd64", "GOAMD64=v3"}} {
+		build := exec.Command("go", "build", "-gcflags=-S", "-o", os.DevNull, ".")
+		build.Env = append(append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0", "GOFLAGS="), target...)
+		listing, err := build.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go build for %v: %v\n%s", target, err, listing)
+		}
+		for _, function := range []string{".ln STEXT", ".Rank STEXT"} {
+			if !bytes.Contains(listing, []byte(function)) {
+				t.Fatalf("go build -gcflags=-S for %v printed no listing of %q", target, function)
+			}
+		}
+		for _, line := range strings.Split(string(listing), "\n") {
+			if fused.MatchString(line) {
+				t.Errorf("%v: a fused multiply-add: %s", target, strings.TrimSpace(line))
+			}
+		}
 	}
 }
 

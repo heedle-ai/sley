@@ -5,7 +5,10 @@ package sley
 // usable on small inputs, which is where the fuzz tests use them.
 
 import (
+	"math"
 	"math/rand"
+	"strconv"
+	"strings"
 	"unicode"
 )
 
@@ -350,4 +353,75 @@ func folded(s string, n int, onto string) string {
 		out = append(out, runes[int(r)%len(runes)])
 	}
 	return string(out)
+}
+
+// bruteRank is BM25 as the textbooks give it, with nothing worked out in
+// advance: for every document and every word of the query, it counts the
+// word in the document, counts the documents that hold the word, and adds
+//
+//	log(1 + (N-n+0.5)/(n+0.5)) * f*(k1+1) / (f + k1*(1-b+b*length/average))
+//
+// with k1 1.2 and b 0.75. It uses math.Log and adds in the query's own
+// order, so it agrees with Rank closely, not to the last bit. The hits are
+// in the documents' order.
+func bruteRank(query string, docs []Doc) []Hit {
+	wordsOf := func(text string) (out []string) {
+		var word []rune
+		for _, r := range text + " " {
+			if r = unicode.ToLower(r); unicode.IsLetter(r) || unicode.IsDigit(r) {
+				word = append(word, r)
+			} else if len(word) > 0 {
+				out, word = append(out, string(word)), nil
+			}
+		}
+		return out
+	}
+	count := func(word, text string) (f int) {
+		for _, w := range wordsOf(text) {
+			if w == word {
+				f++
+			}
+		}
+		return f
+	}
+	total := 0
+	for _, d := range docs {
+		total += len(wordsOf(d.Text))
+	}
+	var hits []Hit
+	for _, d := range docs {
+		score, asked := 0.0, map[string]bool{}
+		for _, word := range wordsOf(query) {
+			f := float64(count(word, d.Text))
+			if asked[word] || f == 0 {
+				continue
+			}
+			asked[word] = true
+			n := 0.0
+			for _, other := range docs {
+				if count(word, other.Text) > 0 {
+					n++
+				}
+			}
+			length, average := float64(len(wordsOf(d.Text))), float64(total)/float64(len(docs))
+			score += math.Log(1+(float64(len(docs))-n+0.5)/(n+0.5)) * f * 2.2 / (f + 1.2*(0.25+0.75*length/average))
+		}
+		if score > 0 {
+			hits = append(hits, Hit{d.ID, score})
+		}
+	}
+	return hits
+}
+
+// docsFrom makes documents out of a string: one for each line, up to n of
+// them. A document's ID is its line number modulo ids, so IDs repeat.
+func docsFrom(corpus string, n, ids int) []Doc {
+	var docs []Doc
+	for i, line := range strings.Split(corpus, "\n") {
+		if i == n {
+			break
+		}
+		docs = append(docs, Doc{strconv.Itoa(i % ids), line})
+	}
+	return docs
 }

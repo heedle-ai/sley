@@ -26,7 +26,8 @@ const (
 	// MaxPattern and MaxText bound Score's pattern and text, in runes.
 	MaxPattern = 64
 	MaxText    = 1024
-	// MaxDocs and MaxRankBytes bound what Rank reads.
+	// MaxDocs and MaxRankBytes bound what Rank reads: how many documents,
+	// and how many bytes of query, IDs and text together.
 	MaxDocs      = 10000
 	MaxRankBytes = 16 << 20
 )
