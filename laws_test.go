@@ -8,6 +8,7 @@ package sley
 import (
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -433,6 +434,141 @@ func TestLaw_ScoreRewardsWordStartsAndRuns(t *testing.T) {
 			if far >= near {
 				t.Fatalf("Score(ab) = %d over a gap of %d, but %d over a gap of %d", near, gap, far, gap+1)
 			}
+		}
+	}
+}
+
+// rankWords is a small vocabulary, so that documents share words and
+// scores tie.
+var rankWords = strings.Fields("tiles lisbon porto azulejo tram museum guide week food clay Tiles LISBON café 28")
+
+// randDocs is up to n documents of up to length words each, with IDs that
+// now and then repeat.
+func randDocs(r *rand.Rand, n, length int) []Doc {
+	docs := make([]Doc, r.Intn(n+1))
+	for i := range docs {
+		words := make([]string, r.Intn(length+1))
+		for j := range words {
+			words[j] = rankWords[r.Intn(len(rankWords))]
+		}
+		docs[i] = Doc{"doc" + strconv.Itoa(r.Intn(2*n)), strings.Join(words, []string{" ", ", ", "\n", " - "}[r.Intn(4)])}
+	}
+	return docs
+}
+
+// TestLaw_RankIgnoresTheOrderOfDocuments: the hits, their order and their
+// scores to the last bit are the same however the documents are shuffled.
+// Nor does the order of the query's words matter, their case, or a word
+// said twice.
+func TestLaw_RankIgnoresTheOrderOfDocuments(t *testing.T) {
+	r := rand.New(rand.NewSource(10))
+	for round := 0; round < 1500; round++ {
+		docs := randDocs(r, 12, 10)
+		words := make([]string, 1+r.Intn(4))
+		for i := range words {
+			words[i] = rankWords[r.Intn(len(rankWords))]
+		}
+		query, limit := strings.Join(words, " "), r.Intn(6)-1
+		want, err := Rank(query, docs, limit)
+		if err != nil {
+			t.Fatalf("Rank(%q, %q): %v", query, docs, err)
+		}
+		for range 4 {
+			shuffled := slices.Clone(docs)
+			r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+			if got, err := Rank(query, shuffled, limit); err != nil || !sameHits(got, want) {
+				t.Fatalf("Rank(%q, %q, %d) = %v, but %v, %v for the same documents as %q", query, docs, limit, want, got, err, shuffled)
+			}
+		}
+		slices.Reverse(words)
+		again := strings.ToUpper(strings.Join(words, ", ")) + " " + strings.ToLower(words[0])
+		if got, err := Rank(again, docs, limit); err != nil || !sameHits(got, want) {
+			t.Fatalf("Rank(%q, %q, %d) = %v, but %v, %v for the query %q", query, docs, limit, want, got, err, again)
+		}
+	}
+}
+
+// TestLaw_RankReturnsMatchesBestFirst: the hits are exactly the documents
+// that hold a word of the query; every score is more than zero; the best
+// comes first and equal scores go by ID; and a limit keeps the first so
+// many of what no limit returns.
+func TestLaw_RankReturnsMatchesBestFirst(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	for round := 0; round < 1500; round++ {
+		docs := randDocs(r, 12, 10)
+		query := rankWords[r.Intn(len(rankWords))] + " " + rankWords[r.Intn(len(rankWords))]
+		all, err := Rank(query, docs, 0)
+		if err != nil {
+			t.Fatalf("Rank(%q, %q): %v", query, docs, err)
+		}
+		holding := 0
+		for _, d := range docs {
+			for _, w := range strings.Fields(strings.ToLower(query)) {
+				if slices.Contains(strings.FieldsFunc(strings.ToLower(d.Text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), w) {
+					holding++
+					break
+				}
+			}
+		}
+		if len(all) != holding {
+			t.Fatalf("Rank(%q, %q) = %v: %d hits, but %d documents hold a word of the query", query, docs, all, len(all), holding)
+		}
+		for i, h := range all {
+			if !(h.Score > 0) {
+				t.Fatalf("Rank(%q, %q) = %v: hit %d scores %v", query, docs, all, i, h.Score)
+			}
+			if i > 0 && (h.Score > all[i-1].Score || (h.Score == all[i-1].Score && h.ID < all[i-1].ID)) {
+				t.Fatalf("Rank(%q, %q) = %v: hit %d is out of order", query, docs, all, i)
+			}
+		}
+		for _, limit := range []int{-1, 1, 2, len(all), len(all) + 1} {
+			want := all
+			if limit > 0 && limit < len(all) {
+				want = all[:limit]
+			}
+			if got, err := Rank(query, docs, limit); err != nil || !sameHits(got, want) {
+				t.Fatalf("Rank(%q, %q, %d) = %v, %v; want the first of %v", query, docs, limit, got, err, all)
+			}
+		}
+	}
+}
+
+// TestLaw_RankFavoursRareWordsAndShortDocuments: what makes it BM25. Of
+// two documents as long as each other, the one that says the word more
+// often comes first. Of two that say it as often, the shorter comes
+// first. And a word few documents hold counts for more than a word many
+// hold.
+func TestLaw_RankFavoursRareWordsAndShortDocuments(t *testing.T) {
+	first := func(query string, docs ...Doc) string {
+		t.Helper()
+		hits, err := Rank(query, docs, 0)
+		if err != nil || len(hits) == 0 {
+			t.Fatalf("Rank(%q, %q) = %v, %v", query, docs, hits, err)
+		}
+		return hits[0].ID
+	}
+	r := rand.New(rand.NewSource(12))
+	for round := 0; round < 500; round++ {
+		length := 2 + r.Intn(20)
+		few, many := 1+r.Intn(length-1), 0
+		many = few + 1 + r.Intn(length-few)
+		text := func(times, length int) string {
+			return strings.Repeat("tiles ", times) + strings.Repeat("other ", length-times)
+		}
+		filler := Doc{"filler", strings.Repeat("other ", 1+r.Intn(30))}
+		if got := first("tiles", Doc{"few", text(few, length)}, Doc{"many", text(many, length)}, filler); got != "many" {
+			t.Fatalf("%d of %d words came before %d of %d", few, length, many, length)
+		}
+		if got := first("tiles", Doc{"long", text(few, length+1+r.Intn(10))}, Doc{"short", text(few, length)}, filler); got != "short" {
+			t.Fatalf("%d in a longer document came before %d in one of %d words", few, few, length)
+		}
+		// "rare" is in one document, "common" in that one and several more.
+		docs := []Doc{{"rare", "rare filler"}, {"common", "common filler"}}
+		for i := range 2 + r.Intn(8) {
+			docs = append(docs, Doc{"also" + strconv.Itoa(i), "common filler"})
+		}
+		if got := first("rare common", docs...); got != "rare" {
+			t.Fatalf("a word in %d documents counted for more than a word in one", len(docs)-1)
 		}
 	}
 }

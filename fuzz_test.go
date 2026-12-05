@@ -6,8 +6,10 @@ package sley
 // input that ever breaks one of these is kept under testdata/fuzz/.
 
 import (
+	"cmp"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -148,6 +150,78 @@ func FuzzScore(f *testing.F) {
 			if wantScore, want := bruteScore(pattern, text); score != wantScore || !slices.Equal(positions, want) {
 				t.Fatalf("Score(%q, %q) = %d, %v; trying every match gives %d, %v", pattern, text, score, positions, wantScore, want)
 			}
+		}
+	})
+}
+
+// sameHits says whether two rankings are the same, score for score to the
+// last bit.
+func sameHits(a, b []Hit) bool {
+	return slices.EqualFunc(a, b, func(x, y Hit) bool {
+		return x.ID == y.ID && math.Float64bits(x.Score) == math.Float64bits(y.Score)
+	})
+}
+
+// FuzzRank: Rank, reading each document once and keeping only its counts,
+// gives the hits and scores of the first version to the last bit, and gives
+// them again with the documents the other way round. On small inputs its
+// scores are those of BM25 worked out the long way, and it returns the
+// documents that hold a word of the query, best first, equal scores by ID.
+func FuzzRank(f *testing.F) {
+	f.Add("lisbon tiles", "Tiles in Lisbon: the best azulejo museums\nWeather in Porto this week\nLisbon food guide, with a note on tiles and more tiles", 0)
+	f.Add("tiles", "tiles\ntiles in lisbon\nmore tiles\ntiles tiles\nthe tiles of porto", 0) // the scores math.Log gets differently on arm64
+	f.Add("a b c d", "e a e b c\nc e d\nb d e c", 0)                                         // the order three words' scores are added in shows in the last bit
+	f.Add("d c b a", "d b c e e d\nb a c e e d\na d a a\na b e a e\nb b b c a", 0)
+	f.Add("a b", "a\nb\na b\nb a\na a b\n\nc", 3)
+	f.Add("A", "a\na\na\na\na\na\na\na\na", 2)
+	f.Add("", "a\nb", 0)
+	f.Add("x", "", 0)
+	f.Add("é É 1", "É1 é\ncafé 1 é\n\xff é", -1)
+	f.Add("a a a b", "b b b a\na", 1)
+	f.Fuzz(func(t *testing.T, query, corpus string, limit int) {
+		for _, fold := range []bool{false, true} {
+			query, corpus := query, corpus
+			if fold { // a few words, so that documents share them and scores tie
+				query, corpus = folded(query, 8, "ab C1 "), folded(corpus, 400, "ab C1 \n\n")
+			}
+			docs := docsFrom(corpus, 50, 7)
+			got, err := Rank(query, docs, limit)
+			want, wantErr := refRank(query, docs, limit, ln)
+			if err != wantErr || !sameHits(got, want) {
+				t.Fatalf("Rank(%q, %q, %d) = %v, %v; the reference says %v, %v", query, docs, limit, got, err, want, wantErr)
+			}
+			turned := slices.Clone(docs)
+			slices.Reverse(turned)
+			if back, err := Rank(query, turned, limit); err != nil || !sameHits(got, back) {
+				t.Fatalf("Rank(%q, %q, %d) = %v, but %v, %v with the documents the other way round", query, docs, limit, got, back, err)
+			}
+		}
+
+		query, corpus = folded(query, 6, "ab C1 "), folded(corpus, 60, "ab C1 \n\n")
+		docs := docsFrom(corpus, 8, 3)
+		got, err := Rank(query, docs, 0)
+		if err != nil {
+			t.Fatalf("Rank(%q, %q): %v", query, docs, err)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i].Score > got[i-1].Score || (got[i].Score == got[i-1].Score && got[i].ID < got[i-1].ID) {
+				t.Fatalf("Rank(%q, %q) = %v: hit %d is out of order", query, docs, got, i)
+			}
+		}
+		byID := func(x, y Hit) int {
+			if x.ID != y.ID {
+				return strings.Compare(x.ID, y.ID)
+			}
+			return cmp.Compare(x.Score, y.Score)
+		}
+		want := bruteRank(query, docs)
+		sorted := slices.Clone(got)
+		slices.SortFunc(sorted, byID)
+		slices.SortFunc(want, byID)
+		if !slices.EqualFunc(sorted, want, func(x, y Hit) bool {
+			return x.ID == y.ID && math.Abs(x.Score-y.Score) <= 1e-12*y.Score
+		}) {
+			t.Fatalf("Rank(%q, %q) = %v; BM25 the long way gives %v", query, docs, sorted, want)
 		}
 	})
 }

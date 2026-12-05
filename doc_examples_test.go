@@ -89,3 +89,24 @@ func ExampleScore() {
 	// dig 80 [8 9 10]
 	// wdx 0 []
 }
+
+func ExampleRank() {
+	docs := []sley.Doc{
+		{ID: "lisbon-tiles", Text: "Tiles in Lisbon: the best azulejo museums"},
+		{ID: "porto-weather", Text: "Weather in Porto this week"},
+		{ID: "lisbon-food", Text: "Lisbon food guide, with a note on tiles"},
+		{ID: "tile-making", Text: "How tiles are made: clay, glaze and a kiln"},
+	}
+	hits, err := sley.Rank("lisbon tiles", docs, 10)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, h := range hits {
+		fmt.Printf("%.3f %s\n", h.Score, h.ID)
+	}
+	// Output:
+	// 1.065 lisbon-tiles
+	// 1.007 lisbon-food
+	// 0.325 tile-making
+}

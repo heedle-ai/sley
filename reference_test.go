@@ -8,6 +8,7 @@ package sley
 
 import (
 	"math"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -252,3 +253,88 @@ func refScore(pattern, text string) (score int, positions []int) {
 }
 
 func refIsWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// refRank is Rank as first written, but for the logarithm, which it is
+// handed. The first version called math.Log, whose answers differ between
+// platforms; handed Rank's own ln it must agree with Rank everywhere, and
+// handed math.Log it does so on amd64, where the two are bit for bit the
+// same (TestInv_LnAgreesWithMathLog).
+func refRank(query string, docs []Doc, limit int, log func(float64) float64) ([]Hit, error) {
+	if len(docs) > MaxDocs {
+		return nil, ErrTooBig
+	}
+	total := 0
+	for _, d := range docs {
+		if total += len(d.Text); total > MaxRankBytes {
+			return nil, ErrTooBig
+		}
+	}
+	terms := map[string]bool{}
+	for _, w := range refWords(query) {
+		terms[w] = true
+	}
+	if len(terms) == 0 || len(docs) == 0 {
+		return nil, nil
+	}
+	const k1, b = 1.2, 0.75
+	counts := make([]map[string]int, len(docs))
+	lengths := make([]int, len(docs))
+	holding := map[string]int{} // how many documents hold each term
+	sum := 0
+	for i, d := range docs {
+		ws := refWords(d.Text)
+		lengths[i] = len(ws)
+		sum += len(ws)
+		c := map[string]int{}
+		for _, w := range ws {
+			if terms[w] {
+				c[w]++
+			}
+		}
+		counts[i] = c
+		for w := range c {
+			holding[w]++
+		}
+	}
+	avg := float64(sum) / float64(len(docs))
+	if avg == 0 {
+		return nil, nil
+	}
+	sorted := make([]string, 0, len(terms))
+	for w := range terms {
+		sorted = append(sorted, w)
+	}
+	sort.Strings(sorted) // a fixed order of addition, so a fixed sum
+	var hits []Hit
+	for i, d := range docs {
+		var s float64
+		for _, w := range sorted {
+			f := float64(counts[i][w])
+			if f == 0 {
+				continue
+			}
+			nq := float64(holding[w])
+			idf := log(1 + (float64(len(docs))-nq+0.5)/(nq+0.5))
+			norm := float64(k1 * (1 - b + float64(b*float64(lengths[i])/avg)))
+			s += float64(idf * float64(f*(k1+1)) / float64(f+norm))
+		}
+		if s > 0 {
+			hits = append(hits, Hit{d.ID, s})
+		}
+	}
+	sort.SliceStable(hits, func(x, y int) bool {
+		if hits[x].Score != hits[y].Score {
+			return hits[x].Score > hits[y].Score
+		}
+		return hits[x].ID < hits[y].ID
+	})
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
+// refWords are text's runs of letters and digits, lower-cased.
+func refWords(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !refIsWord(r) })
+}
