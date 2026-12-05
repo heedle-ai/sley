@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Score says how well pattern matches text as a subsequence, ignoring
@@ -17,14 +18,29 @@ import (
 //
 // An empty pattern, one longer than MaxPattern runes, and anything past
 // the first MaxText runes of text match nothing.
+//
+// The score is a sum over the matched runes. Each scores 16. The first,
+// and any that doesn't follow straight on from the one before, scores 8
+// more at the start of a word (the start of the text, after anything that
+// isn't a letter or a digit, or a capital after a small letter) and loses 1
+// for each rune skipped since the match before. One that follows straight
+// on scores 12 more instead. A match never scores less than 1. Of the
+// matches with the best score, the one found has the latest last rune,
+// then the latest rune before it, and so on back.
 func Score(pattern, text string) (score int, positions []int) {
-	p, t := []rune(strings.ToLower(pattern)), []rune(text)
+	// A rune is at most utf8.UTFMax bytes, so a pattern of more bytes than
+	// this is too long whatever it holds, and is refused before it is read.
+	if len(pattern) > utf8.UTFMax*MaxPattern {
+		return 0, nil
+	}
+	p := []rune(strings.ToLower(pattern))
 	if len(p) == 0 || len(p) > MaxPattern {
 		return 0, nil
 	}
-	if len(t) > MaxText {
-		t = t[:MaxText]
-	}
+	// Only the first MaxText runes of text are read. They lie within its
+	// first utf8.UTFMax*MaxText bytes, and nothing past those is decoded.
+	t := []rune(text[:min(len(text), utf8.UTFMax*MaxText)])
+	t = t[:min(len(t), MaxText)]
 	low := make([]rune, len(t))
 	for i, r := range t {
 		low[i] = unicode.ToLower(r)

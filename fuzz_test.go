@@ -118,3 +118,36 @@ func FuzzAlign(f *testing.F) {
 		}
 	})
 }
+
+// FuzzScore: Score, reading only what its limits allow, gives the score and
+// the positions of the first version on every pattern and text, and on
+// small ones those of trying every way the pattern can be found.
+func FuzzScore(f *testing.F) {
+	f.Add("wd", "weekday-digest")
+	f.Add("dig", "weekday-digest")
+	f.Add("xyz", "weekday digest")
+	f.Add("", "anything")
+	f.Add("ab", "aXbab")
+	f.Add("AB", "a-b_aB ab")
+	f.Add("aa", "aaaa")
+	f.Add("fb", "fooBar FB f_b")
+	f.Add("é", "CAFÉ é")
+	f.Add("\xff", "a\xfe")
+	f.Add("ab", "a                                                  b")
+	f.Fuzz(func(t *testing.T, pattern, text string) {
+		score, positions := Score(pattern, text)
+		wantScore, want := refScore(pattern, text)
+		if score != wantScore || !slices.Equal(positions, want) || (positions == nil) != (want == nil) {
+			t.Fatalf("Score(%q, %q) = %d, %v; the reference says %d, %v", pattern, text, score, positions, wantScore, want)
+		}
+
+		const letters = "abAB1- "
+		for _, n := range []int{1, 2, 4} {
+			pattern, text := folded(pattern, n, letters[:5]), folded(text, 10, letters)
+			score, positions := Score(pattern, text)
+			if wantScore, want := bruteScore(pattern, text); score != wantScore || !slices.Equal(positions, want) {
+				t.Fatalf("Score(%q, %q) = %d, %v; trying every match gives %d, %v", pattern, text, score, positions, wantScore, want)
+			}
+		}
+	})
+}

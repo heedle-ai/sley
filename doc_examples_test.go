@@ -78,3 +78,14 @@ func ExampleAlign() {
 	// 2 "textbox: Phone" is now 3 "textbox: Phone"
 	// 3 "button: Send" is now 4 "button: Send"
 }
+
+func ExampleScore() {
+	for _, pattern := range []string{"wd", "dig", "wdx"} {
+		score, positions := sley.Score(pattern, "weekday-digest")
+		fmt.Println(pattern, score, positions)
+	}
+	// Output:
+	// wd 41 [0 8]
+	// dig 80 [8 9 10]
+	// wdx 0 []
+}

@@ -8,7 +8,9 @@ package sley
 import (
 	"math/rand"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 // Alphabets to draw from. Two or three letters make strings that are
@@ -326,6 +328,111 @@ func TestLaw_AlignIsBest(t *testing.T) {
 		script, diffErr := Diff(a, b)
 		if err != nil || diffErr != nil || len(same) != len(script)-edits(script) {
 			t.Fatalf("Align pairs %d lines of %q and %q (%v); Diff keeps %d (%v)", len(same), a, b, err, len(script)-edits(script), diffErr)
+		}
+	}
+}
+
+// scoreAlphabet has small letters, capitals, digits and gaps: what makes
+// word starts and runs.
+var scoreAlphabet = []rune("abcABC12-_ é")
+
+// subsequence says whether p's runes are found, in order and ignoring case,
+// among t's: the plain left-to-right scan.
+func subsequence(p, t []rune) bool {
+	i := 0
+	for _, r := range t {
+		if i < len(p) && unicode.ToLower(r) == unicode.ToLower(p[i]) {
+			i++
+		}
+	}
+	return i == len(p)
+}
+
+// TestLaw_ScoreIsZeroExactlyWhenNotASubsequence: the score is more than 0
+// when the pattern is a subsequence of the text, ignoring case, and 0 when
+// it isn't. When it is, positions are one for each rune of the pattern,
+// rising, each on a rune of the text that matches; when it isn't, there
+// are none. An empty pattern matches nothing.
+func TestLaw_ScoreIsZeroExactlyWhenNotASubsequence(t *testing.T) {
+	r := rand.New(rand.NewSource(8))
+	for round := 0; round < 5000; round++ {
+		text := randRunes(r, scoreAlphabet, 24)
+		pattern := randRunes(r, scoreAlphabet, 4)
+		if round%2 == 0 && len(text) > 0 { // drawn from the text, so it matches
+			pattern = pattern[:0]
+			for _, c := range text {
+				if r.Intn(4) == 0 {
+					pattern = append(pattern, c)
+				}
+			}
+		}
+		score, positions := Score(string(pattern), string(text))
+		if want := len(pattern) > 0 && subsequence(pattern, text); (score > 0) != want || score < 0 {
+			t.Fatalf("Score(%q, %q) = %d, but subsequence is %v", string(pattern), string(text), score, want)
+		}
+		if score == 0 {
+			if positions != nil {
+				t.Fatalf("Score(%q, %q) = 0 with positions %v", string(pattern), string(text), positions)
+			}
+			continue
+		}
+		if len(positions) != len(pattern) {
+			t.Fatalf("Score(%q, %q): %d positions for %d runes", string(pattern), string(text), len(positions), len(pattern))
+		}
+		for i, at := range positions {
+			if at < 0 || at >= len(text) || (i > 0 && at <= positions[i-1]) || unicode.ToLower(text[at]) != unicode.ToLower(pattern[i]) {
+				t.Fatalf("Score(%q, %q): positions %v don't spell the pattern, rising", string(pattern), string(text), positions)
+			}
+		}
+		// The pattern's case never matters.
+		upper, _ := Score(strings.ToUpper(string(pattern)), string(text))
+		lower, _ := Score(strings.ToLower(string(pattern)), string(text))
+		if upper != score || lower != score {
+			t.Fatalf("Score(%q, %q) = %d, but %d in capitals and %d in small letters", string(pattern), string(text), score, upper, lower)
+		}
+	}
+}
+
+// TestLaw_ScoreRewardsWordStartsAndRuns: a rune at the start of a word
+// scores more than the same rune inside one; a pattern found as an
+// unbroken run scores more than the same pattern with a letter between
+// each rune; and the wider a gap, the lower the score.
+func TestLaw_ScoreRewardsWordStartsAndRuns(t *testing.T) {
+	score := func(pattern, text string) int {
+		t.Helper()
+		s, _ := Score(pattern, text)
+		if s == 0 {
+			t.Fatalf("Score(%q, %q) = 0", pattern, text)
+		}
+		return s
+	}
+	r := rand.New(rand.NewSource(9))
+	letters := []rune("abcdefgh")
+	for round := 0; round < 2000; round++ {
+		pattern := randRunes(r, letters, 5)
+		if len(pattern) == 0 {
+			pattern = []rune{'a'}
+		}
+		c := string(pattern[:1])
+		for _, start := range []string{c, "-" + c, "x " + c, "x" + strings.ToUpper(c), "1_" + c} {
+			if at, inside := score(c, start), score(c, "z"+c); at <= inside {
+				t.Fatalf("Score(%q, %q) = %d at the start of a word, no more than %d inside one", c, start, at, inside)
+			}
+		}
+		if len(pattern) < 2 {
+			continue
+		}
+		before := string(randRunes(r, []rune("xyz -"), 3))
+		spread := strings.Join(strings.Split(string(pattern), ""), "z")
+		if run, apart := score(string(pattern), before+string(pattern)), score(string(pattern), before+spread); run <= apart {
+			t.Fatalf("Score(%q) = %d as a run in %q, no more than %d spread out in %q", string(pattern), run, before+string(pattern), apart, before+spread)
+		}
+		a, b := "a", "b"
+		for gap := 1; gap < 30; gap++ {
+			near, far := score(a+b, a+strings.Repeat("z", gap)+b), score(a+b, a+strings.Repeat("z", gap+1)+b)
+			if far >= near {
+				t.Fatalf("Score(ab) = %d over a gap of %d, but %d over a gap of %d", near, gap, far, gap+1)
+			}
 		}
 	}
 }
