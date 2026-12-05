@@ -193,3 +193,65 @@ func randLines(r *rand.Rand, n, k int) []string {
 	}
 	return out
 }
+
+// clamped is a score as Align reads it: at least 0, at most 1<<30.
+func clamped(v int) int64 { return int64(min(max(v, 0), 1<<30)) }
+
+// bruteTotal is the greatest total of any order-preserving matching of the
+// first n elements of one list with the first m of another, by trying
+// every matching: every choice of a first pair, then every matching of
+// what comes after it.
+func bruteTotal(n, m int, score func(i, j int) int) int64 {
+	var after func(i, j int) int64
+	after = func(i, j int) int64 {
+		best := int64(0)
+		for a := i; a < n; a++ {
+			for b := j; b < m; b++ {
+				best = max(best, clamped(score(a, b))+after(a+1, b+1))
+			}
+		}
+		return best
+	}
+	return after(0, 0)
+}
+
+// bruteAlign is Align's rule for which matching, with every total found by
+// trying every matching: going backwards from the ends, leave out the
+// first list's element if the rest does as well without it, else the
+// second's, else pair the two.
+func bruteAlign(n, m int, score func(i, j int) int) []Pair {
+	var out []Pair
+	for i, j := n, m; i > 0 && j > 0; {
+		switch total := bruteTotal(i, j, score); total {
+		case bruteTotal(i-1, j, score):
+			i--
+		case bruteTotal(i, j-1, score):
+			j--
+		default:
+			out = append(out, Pair{i - 1, j - 1})
+			i, j = i-1, j-1
+		}
+	}
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
+	}
+	return out
+}
+
+// scoresFrom makes a score function out of bytes: mostly small numbers, so
+// totals tie, with now and then a score below zero or far too big.
+func scoresFrom(data []byte, m int) func(i, j int) int {
+	return func(i, j int) int {
+		if len(data) == 0 {
+			return 0
+		}
+		switch b := data[(i*m+j)%len(data)]; {
+		case b%16 == 14:
+			return -int(b)
+		case b%16 == 15:
+			return 1<<30 + int(b)
+		default:
+			return int(b % 4)
+		}
+	}
+}

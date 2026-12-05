@@ -239,6 +239,79 @@ func TestInv_DiffLayersHoldTheFurthestPoints(t *testing.T) {
 	}
 }
 
+// TestInv_AlignAnswersTooBigPastMaxCells: Align answers at the limit, asking
+// for each score once; one element past it, or with a negative length, it
+// answers ErrTooBig without asking for a score or allocating; and an empty
+// list is no pairs at once, however long the other is said to be (the
+// first version made two slices for every element of the first list
+// whatever the second held: 224 MB for four million elements against
+// none, and no bound at all on a longer one).
+func TestInv_AlignAnswersTooBigPastMaxCells(t *testing.T) {
+	const side = 2048
+	if side*side != MaxCells {
+		t.Fatalf("this test assumes MaxCells is %d squared", side)
+	}
+	asked := 0
+	diagonal := func(i, j int) int {
+		asked++
+		if i == j {
+			return 1
+		}
+		return 0
+	}
+	pairs, err := Align(side, side, diagonal)
+	if err != nil || len(pairs) != side || asked != MaxCells {
+		t.Fatalf("at the limit: %d pairs, %v, %d scores asked for; want %d, nil, %d", len(pairs), err, asked, side, MaxCells)
+	}
+	for i, p := range pairs {
+		if p != (Pair{i, i}) {
+			t.Fatalf("at the limit: pair %d is %v", i, p)
+		}
+	}
+	never := func(i, j int) int {
+		t.Errorf("score(%d, %d) was asked for", i, j)
+		return 1
+	}
+	for _, c := range []struct {
+		name string
+		n, m int
+		want error
+	}{
+		{"one over", side + 1, side, ErrTooBig},
+		{"one over, second list", side, side + 1, ErrTooBig},
+		{"short against long, one over", 64, MaxCells/64 + 1, ErrTooBig},
+		{"the largest lists there are", math.MaxInt, math.MaxInt, ErrTooBig},
+		{"a negative length", -1, 3, ErrTooBig},
+		{"a negative length, second list", 3, -1, ErrTooBig},
+		{"an empty first list", 0, math.MaxInt, nil},
+		{"an empty second list", math.MaxInt, 0, nil},
+		{"two empty lists", 0, 0, nil},
+	} {
+		if pairs, err := Align(c.n, c.m, never); err != c.want || pairs != nil {
+			t.Errorf("%s: Align(%d, %d) = %v, %v; want none, %v", c.name, c.n, c.m, pairs, err, c.want)
+		}
+		if n := testing.AllocsPerRun(5, func() { Align(c.n, c.m, never) }); n != 0 {
+			t.Errorf("%s: Align(%d, %d) cost %v allocations; want none", c.name, c.n, c.m, n)
+		}
+	}
+	if pairs, err := Align(64, MaxCells/64, diagonal); err != nil || len(pairs) != 64 {
+		t.Errorf("short against long: %d pairs, %v; want 64, nil", len(pairs), err)
+	}
+}
+
+// TestInv_AlignKeepsOneByteAPair: at the limit Align allocates a byte for
+// each pair of elements and two rows of totals, not a table of totals (the
+// first version's tables took 52 MiB).
+func TestInv_AlignKeepsOneByteAPair(t *testing.T) {
+	const side = 2048
+	n := allocated(func() {
+		Align(side, side, func(i, j int) int { return (i + j) % 3 })
+	})
+	if limit := uint64(MaxCells + MaxCells/4); n > limit {
+		t.Errorf("Align at the limit allocated %d bytes; want under %d", n, limit)
+	}
+}
+
 // TestInv_WikiQuotesTheExamples: every Go snippet in the wiki and the
 // README is, line for line, part of a runnable example in
 // doc_examples_test.go or of the package's own source, so `go test`

@@ -109,3 +109,45 @@ func refDiff(a, b []string) ([]Edit, error) {
 	}
 	return out, nil
 }
+
+// refAlign is Align as first written: every score and every total kept in
+// a table.
+func refAlign(n, m int, score func(i, j int) int) ([]Pair, error) {
+	if n < 0 || m < 0 || (n > 0 && m > MaxCells/n) {
+		return nil, ErrTooBig
+	}
+	s := make([][]int32, n)
+	best := make([][]int64, n+1) // best[i][j]: the best total for the first i and j elements
+	best[0] = make([]int64, m+1)
+	for i := 0; i < n; i++ {
+		s[i] = make([]int32, m)
+		best[i+1] = make([]int64, m+1)
+		for j := 0; j < m; j++ {
+			v := score(i, j)
+			if v < 0 {
+				v = 0
+			}
+			if v > 1<<30 {
+				v = 1 << 30
+			}
+			s[i][j] = int32(v)
+			best[i+1][j+1] = max(best[i][j+1], best[i+1][j], best[i][j]+int64(v))
+		}
+	}
+	var out []Pair
+	for i, j := n, m; i > 0 && j > 0; {
+		switch {
+		case best[i][j] == best[i-1][j]:
+			i--
+		case best[i][j] == best[i][j-1]:
+			j--
+		default:
+			out = append(out, Pair{i - 1, j - 1})
+			i, j = i-1, j-1
+		}
+	}
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
+	}
+	return out, nil
+}
