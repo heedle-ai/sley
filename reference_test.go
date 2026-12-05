@@ -55,3 +55,57 @@ func refDamerau(a, b []rune) int {
 	}
 	return d[n+1][m+1]
 }
+
+// refDiff is Diff as first written: the whole table of longest common
+// subsequences, then a walk through it.
+func refDiff(a, b []string) ([]Edit, error) {
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	x, y := a[pre:len(a)-suf], b[pre:len(b)-suf]
+	n, m := len(x), len(y)
+	if n > 0 && m > MaxCells/n {
+		return nil, ErrTooBig
+	}
+	// lcs[i][j] is the longest common subsequence of x[i:] and y[j:].
+	lcs := make([][]int32, n+1)
+	for i := range lcs {
+		lcs[i] = make([]int32, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if x[i] == y[j] {
+				lcs[i][j] = lcs[i+1][j+1] + 1
+			} else {
+				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+			}
+		}
+	}
+	out := make([]Edit, 0, len(a)+len(b))
+	for i := 0; i < pre; i++ {
+		out = append(out, Edit{Keep, i, i})
+	}
+	i, j := 0, 0
+	for i < n || j < m {
+		switch {
+		case i < n && j < m && x[i] == y[j]:
+			out = append(out, Edit{Keep, pre + i, pre + j})
+			i, j = i+1, j+1
+		case i < n && (j == m || lcs[i+1][j] >= lcs[i][j+1]):
+			out = append(out, Edit{Delete, pre + i, -1})
+			i++
+		default:
+			out = append(out, Edit{Insert, -1, pre + j})
+			j++
+		}
+	}
+	for k := 0; k < suf; k++ {
+		out = append(out, Edit{Keep, len(a) - suf + k, len(b) - suf + k})
+	}
+	return out, nil
+}
