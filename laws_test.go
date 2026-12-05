@@ -234,3 +234,98 @@ func TestLaw_DiffIsShortest(t *testing.T) {
 		}
 	}
 }
+
+// randScores is a table of n by m scores, mostly 0 to 3 so totals tie,
+// with a few below zero.
+func randScores(r *rand.Rand, n, m int) [][]int {
+	s := make([][]int, n)
+	for i := range s {
+		s[i] = make([]int, m)
+		for j := range s[i] {
+			s[i][j] = r.Intn(5) - 1
+		}
+	}
+	return s
+}
+
+// TestLaw_AlignIsAMatching: Align's pairs rise in both lists, so each
+// element is in at most one pair; each pair scores more than zero; and
+// score is asked about each pair of elements at most once.
+func TestLaw_AlignIsAMatching(t *testing.T) {
+	r := rand.New(rand.NewSource(6))
+	for round := 0; round < 2000; round++ {
+		n, m := r.Intn(14), r.Intn(14)
+		s := randScores(r, n, m)
+		asked := map[Pair]int{}
+		pairs, err := Align(n, m, func(i, j int) int {
+			asked[Pair{i, j}]++
+			return s[i][j]
+		})
+		if err != nil {
+			t.Fatalf("Align(%d, %d): %v", n, m, err)
+		}
+		for k, p := range pairs {
+			if p.A < 0 || p.A >= n || p.B < 0 || p.B >= m || s[p.A][p.B] <= 0 {
+				t.Fatalf("Align(%v) = %v: pair %v is out of range or scores nothing", s, pairs, p)
+			}
+			if k > 0 && (p.A <= pairs[k-1].A || p.B <= pairs[k-1].B) {
+				t.Fatalf("Align(%v) = %v: pair %v doesn't rise from %v", s, pairs, p, pairs[k-1])
+			}
+		}
+		for p, times := range asked {
+			if times > 1 || p.A < 0 || p.A >= n || p.B < 0 || p.B >= m {
+				t.Fatalf("Align(%d, %d) asked for the score of %v %d times", n, m, p, times)
+			}
+		}
+	}
+}
+
+// TestLaw_AlignIsBest: no order-preserving matching has a greater total
+// (by the textbook table of totals, kept whole); the total is the same
+// with the two lists changed round; and when equal lines score 1 and
+// others 0, Align pairs as many lines as Diff keeps.
+func TestLaw_AlignIsBest(t *testing.T) {
+	total := func(s [][]int, pairs []Pair) (sum int) {
+		for _, p := range pairs {
+			sum += s[p.A][p.B]
+		}
+		return sum
+	}
+	r := rand.New(rand.NewSource(7))
+	for round := 0; round < 2000; round++ {
+		n, m := r.Intn(14), r.Intn(14)
+		s := randScores(r, n, m)
+		best := make([][]int, n+1)
+		best[0] = make([]int, m+1)
+		for i := 0; i < n; i++ {
+			best[i+1] = make([]int, m+1)
+			for j := 0; j < m; j++ {
+				best[i+1][j+1] = max(best[i][j+1], best[i+1][j], best[i][j]+max(s[i][j], 0))
+			}
+		}
+		pairs, err := Align(n, m, func(i, j int) int { return s[i][j] })
+		if err != nil || total(s, pairs) != best[n][m] {
+			t.Fatalf("Align(%v) = %v, %v: a total of %d, but the best is %d", s, pairs, err, total(s, pairs), best[n][m])
+		}
+		turned, err := Align(m, n, func(j, i int) int { return s[i][j] })
+		sum := 0
+		for _, p := range turned {
+			sum += s[p.B][p.A]
+		}
+		if err != nil || sum != best[n][m] {
+			t.Fatalf("Align(%v) with the lists changed round = %v, %v: a total of %d, not %d", s, turned, err, sum, best[n][m])
+		}
+
+		a, b := diffLists(r, round)
+		same, err := Align(len(a), len(b), func(i, j int) int {
+			if a[i] == b[j] {
+				return 1
+			}
+			return 0
+		})
+		script, diffErr := Diff(a, b)
+		if err != nil || diffErr != nil || len(same) != len(script)-edits(script) {
+			t.Fatalf("Align pairs %d lines of %q and %q (%v); Diff keeps %d (%v)", len(same), a, b, err, len(script)-edits(script), diffErr)
+		}
+	}
+}

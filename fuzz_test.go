@@ -77,3 +77,44 @@ func FuzzDiff(f *testing.F) {
 		}
 	})
 }
+
+// FuzzAlign: Align with one byte for each pair of elements returns the very
+// matching the whole table it replaced returned, on lists of up to 40
+// elements, and on lists of up to 5 the matching its rule picks when every
+// total is found by trying every matching.
+func FuzzAlign(f *testing.F) {
+	f.Add(4, 4, []byte{0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}) // TestAlign's lists
+	f.Add(3, 3, []byte{1})                                              // every pair ties
+	f.Add(5, 4, []byte{3, 14, 15, 2, 0, 1, 1, 2, 3, 30, 31})            // scores below zero and too big
+	f.Add(1, 2, []byte{15, 31})                                         // two scores past 1<<30 count the same
+	f.Add(0, 7, []byte{1})
+	f.Add(7, 0, []byte{1})
+	f.Add(-1, 3, []byte{1})
+	f.Add(3, -1, []byte{})
+	f.Add(40, 40, []byte{0, 0, 1, 2, 0, 3, 1})
+	f.Fuzz(func(t *testing.T, n, m int, data []byte) {
+		n, m = min(n, 40), min(m, 40) // a negative length is left as it is: both refuse it
+		score := scoresFrom(data, max(m, 1))
+		got, err := Align(n, m, score)
+		want, wantErr := refAlign(n, m, score)
+		if err != wantErr || !slices.Equal(got, want) {
+			t.Fatalf("Align(%d, %d, %v) = %v, %v; the reference says %v, %v", n, m, data, got, err, want, wantErr)
+		}
+		if n < 0 || m < 0 {
+			return
+		}
+		n, m = min(n, 5), min(m, 5)
+		score = scoresFrom(data, max(m, 1))
+		got, err = Align(n, m, score)
+		if want := bruteAlign(n, m, score); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("Align(%d, %d, %v) = %v, %v; trying every matching gives %v", n, m, data, got, err, want)
+		}
+		sum := int64(0)
+		for _, p := range got {
+			sum += clamped(score(p.A, p.B))
+		}
+		if best := bruteTotal(n, m, score); sum != best {
+			t.Fatalf("Align(%d, %d, %v) = %v totals %d; the best matching totals %d", n, m, data, got, sum, best)
+		}
+	})
+}

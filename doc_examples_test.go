@@ -6,6 +6,7 @@ package sley_test
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/heedle-ai/sley"
 )
@@ -46,4 +47,34 @@ func ExampleDiff() {
 	//   phone
 	// - send
 	// + submit
+}
+
+func ExampleAlign() {
+	before := []string{"heading: Sign in", "textbox: Email", "textbox: Phone", "button: Send"}
+	after := []string{"heading: Sign in", "banner: Cookies", "textbox: Email address", "textbox: Phone", "button: Send"}
+
+	// 2 for the same line, 1 for the same kind of thing, 0 for anything else.
+	score := func(i, j int) int {
+		kind, _, _ := strings.Cut(before[i], ":")
+		switch {
+		case before[i] == after[j]:
+			return 2
+		case strings.HasPrefix(after[j], kind+":"):
+			return 1
+		}
+		return 0
+	}
+	pairs, err := sley.Align(len(before), len(after), score)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, p := range pairs {
+		fmt.Printf("%d %q is now %d %q\n", p.A, before[p.A], p.B, after[p.B])
+	}
+	// Output:
+	// 0 "heading: Sign in" is now 0 "heading: Sign in"
+	// 1 "textbox: Email" is now 2 "textbox: Email address"
+	// 2 "textbox: Phone" is now 3 "textbox: Phone"
+	// 3 "button: Send" is now 4 "button: Send"
 }
