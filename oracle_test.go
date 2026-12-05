@@ -81,3 +81,115 @@ func randRunes(r *rand.Rand, alphabet []rune, n int) []rune {
 	}
 	return out
 }
+
+// bruteDiff is Diff's definition, by trying every script. The lines both
+// lists start with are kept, then the lines both end with. Between them it
+// writes out every script there is (keep a line where the two agree,
+// delete one, insert one) and takes the one with the fewest deletions and
+// insertions; of those, the first in the order Keep, Delete, Insert.
+func bruteDiff(a, b []string) []Edit {
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf] == b[len(b)-1-suf] {
+		suf++
+	}
+	var out []Edit
+	for i := 0; i < pre; i++ {
+		out = append(out, Edit{Keep, i, i})
+	}
+	var best []Edit
+	found := false
+	var try func(i, j int, script []Edit)
+	try = func(i, j int, script []Edit) {
+		if i == len(a)-suf && j == len(b)-suf {
+			if !found || bruteBefore(script, best) {
+				best, found = append([]Edit{}, script...), true
+			}
+			return
+		}
+		if i < len(a)-suf && j < len(b)-suf && a[i] == b[j] {
+			try(i+1, j+1, append(script, Edit{Keep, i, j}))
+		}
+		if i < len(a)-suf {
+			try(i+1, j, append(script, Edit{Delete, i, -1}))
+		}
+		if j < len(b)-suf {
+			try(i, j+1, append(script, Edit{Insert, -1, j}))
+		}
+	}
+	try(pre, pre, nil)
+	out = append(out, best...)
+	for k := 0; k < suf; k++ {
+		out = append(out, Edit{Keep, len(a) - suf + k, len(b) - suf + k})
+	}
+	return out
+}
+
+// bruteBefore says whether script s is to be chosen over script t: fewer
+// deletions and insertions, or as many and the smaller Op at the first
+// step where they differ.
+func bruteBefore(s, t []Edit) bool {
+	edits := func(script []Edit) (n int) {
+		for _, e := range script {
+			if e.Op != Keep {
+				n++
+			}
+		}
+		return n
+	}
+	if es, et := edits(s), edits(t); es != et {
+		return es < et
+	}
+	for i := range s {
+		if s[i].Op != t[i].Op {
+			return s[i].Op < t[i].Op
+		}
+	}
+	return false
+}
+
+// bruteCommon is the length of the longest common subsequence of a and b,
+// by trying every subsequence of a.
+func bruteCommon(a, b []string) int {
+	best := 0
+	for pick := 0; pick < 1<<len(a); pick++ {
+		n, j := 0, 0
+		for i := range a {
+			if pick>>i&1 == 0 {
+				continue
+			}
+			for j < len(b) && b[j] != a[i] {
+				j++
+			}
+			if j == len(b) {
+				n = -1
+				break
+			}
+			n, j = n+1, j+1
+		}
+		best = max(best, n)
+	}
+	return best
+}
+
+// lines makes a list of lines out of s for the tests: one line for each of
+// its first n bytes, folded onto the first k letters.
+func lines(s string, n, k int) []string {
+	out := []string{}
+	for i := 0; i < len(s) && i < n; i++ {
+		out = append(out, string(rune('a'+s[i]%byte(k))))
+	}
+	return out
+}
+
+// randLines is up to n lines drawn from the first k letters.
+func randLines(r *rand.Rand, n, k int) []string {
+	out := make([]string, r.Intn(n+1))
+	for i := range out {
+		out[i] = string(rune('a' + r.Intn(k)))
+	}
+	return out
+}

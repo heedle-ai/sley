@@ -5,10 +5,12 @@ package sley
 
 import (
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -99,6 +101,141 @@ func TestInv_DistanceEdgesOfTheCutOff(t *testing.T) {
 	}
 	if d, within := Distance(strings.Repeat("a", 5000), "a", math.MaxInt); d != math.MaxInt || within {
 		t.Errorf("Distance(longer, a, MaxInt) = %d, %v; want %d, false", d, within, math.MaxInt)
+	}
+}
+
+// numbered is n different lines, each starting with prefix.
+func numbered(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = prefix + strconv.Itoa(i)
+	}
+	return out
+}
+
+// TestInv_DiffAnswersTooBigPastMaxCells: Diff answers at the limit, for
+// lists with nothing in common, and answers ErrTooBig one line past it
+// without starting. The limit is on what is left between the lines both
+// lists start and end with.
+func TestInv_DiffAnswersTooBigPastMaxCells(t *testing.T) {
+	const side = 2048 // side*side is MaxCells
+	if side*side != MaxCells {
+		t.Fatalf("this test assumes MaxCells is %d squared", side)
+	}
+	a, b := numbered("a", side), numbered("b", side)
+	script, err := Diff(a, b)
+	if err != nil || len(script) != 2*side {
+		t.Fatalf("at the limit: %d steps, %v; want %d, nil", len(script), err, 2*side)
+	}
+	for i, e := range script { // nothing to keep: every deletion, then every insertion
+		want := Edit{Delete, i, -1}
+		if i >= side {
+			want = Edit{Insert, -1, i - side}
+		}
+		if e != want {
+			t.Fatalf("at the limit: step %d is %v, want %v", i, e, want)
+		}
+	}
+	tooBig := func(name string, a, b []string) {
+		t.Helper()
+		if script, err := Diff(a, b); err != ErrTooBig || script != nil {
+			t.Errorf("%s: %d steps, %v; want none, ErrTooBig", name, len(script), err)
+		}
+		if n := testing.AllocsPerRun(5, func() { Diff(a, b) }); n != 0 {
+			t.Errorf("%s: %v allocations before answering ErrTooBig; want none", name, n)
+		}
+	}
+	tooBig("one line over", append(numbered("a", side), "a+"), b)
+	tooBig("one line over, second list", a, append(numbered("b", side), "b+"))
+
+	// A short list against a long one.
+	short, long := numbered("a", 64), numbered("b", MaxCells/64)
+	if script, err := Diff(short, long); err != nil || len(script) != len(short)+len(long) {
+		t.Errorf("64 lines against %d: %d steps, %v", len(long), len(script), err)
+	}
+	if script, err := Diff(long, short); err != nil || len(script) != len(short)+len(long) {
+		t.Errorf("%d lines against 64: %d steps, %v", len(long), len(script), err)
+	}
+	tooBig("short against long, one over", short, append(numbered("b", MaxCells/64), "b+"))
+
+	// What both lists start and end with doesn't count.
+	same := make([]string, 100000)
+	for i := range same {
+		same[i] = "same"
+	}
+	wrap := func(middle []string) []string {
+		return append(append(append([]string{}, same...), middle...), same...)
+	}
+	script, err = Diff(wrap(a), wrap(b))
+	if err != nil || len(script) != 2*len(same)+2*side {
+		t.Errorf("at the limit between a common start and end: %d steps, %v", len(script), err)
+	}
+	tooBig("one over between a common start and end", wrap(append(numbered("a", side), "a+")), wrap(b))
+}
+
+// TestInv_DiffWorkFollowsTheChange: two lists of 2000 lines that differ in
+// three, near the start, the middle and the end, cost about what the
+// script itself takes, not the 16 MiB table of 2000 by 2000.
+func TestInv_DiffWorkFollowsTheChange(t *testing.T) {
+	a := numbered("line ", 2000)
+	b := append([]string{}, a...)
+	b[1], b[1000], b[1998] = "changed", "changed", "changed"
+	var script []Edit
+	var err error
+	n := allocated(func() { script, err = Diff(a, b) })
+	if err != nil || edits(script) != 6 {
+		t.Fatalf("Diff: %d edits, %v; want 6, nil", edits(script), err)
+	}
+	const limit = 512 << 10
+	if n > limit {
+		t.Errorf("three changed lines in 2000 allocated %d bytes; want under %d", n, limit)
+	}
+}
+
+// TestInv_DiffLayersHoldTheFurthestPoints: what Diff's walk reads is what
+// it is said to be. Layer d of the layers Diff builds holds, for each of
+// its diagonals, exactly the furthest point whose two tails are at most d
+// edits apart, by the textbook table of every pair of tails; and the first
+// layer left out is the number of edits between the lists.
+func TestInv_DiffLayersHoldTheFurthestPoints(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	for round := 0; round < 2000; round++ {
+		x, y := randLines(r, 12, 2+round%3), randLines(r, 12, 2+round%3)
+		n, m := len(x), len(y)
+		// apart[u][v]: the edits between the last u lines of x and the last v of y.
+		apart := make([][]int, n+1)
+		for u := range apart {
+			apart[u] = make([]int, m+1)
+			for v := range apart[u] {
+				switch {
+				case u == 0 || v == 0:
+					apart[u][v] = u + v
+				case x[n-u] == y[m-v]:
+					apart[u][v] = apart[u-1][v-1]
+				default:
+					apart[u][v] = 1 + min(apart[u-1][v], apart[u][v-1])
+				}
+			}
+		}
+		layers, d := reaches(x, y)
+		if d != apart[n][m] {
+			t.Fatalf("reaches(%q, %q) stops at layer %d; the lists are %d edits apart", x, y, d, apart[n][m])
+		}
+		for e := 0; e < d; e++ {
+			lo, hi := layers.span(e)
+			for k := lo; k <= hi; k += 2 {
+				want := -1
+				for u := max(k, 0); u <= n && u-k <= m; u++ {
+					if apart[u][u-k] <= e {
+						want = u
+					}
+				}
+				i := int(layers.start[e]) + (k-lo)/2
+				if got := int(layers.far[i/reachBlock][i%reachBlock]); got != want {
+					t.Fatalf("reaches(%q, %q): layer %d, diagonal %d holds %d; the furthest point within %d edits is %d", x, y, e, k, got, e, want)
+				}
+			}
+		}
 	}
 }
 

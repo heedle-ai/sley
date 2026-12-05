@@ -7,6 +7,7 @@ package sley
 
 import (
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -99,6 +100,137 @@ func TestLaw_DistanceCutOffAgrees(t *testing.T) {
 			if wantD, want := min(full, cut+1), full <= cut; d != wantD || within != want {
 				t.Fatalf("Distance(%q, %q, %d) = %d, %v; the true distance is %d, so want %d, %v", string(a), string(b), cut, d, within, full, wantD, want)
 			}
+		}
+	}
+}
+
+// replay applies a script to a, checking on the way that it is a script
+// for a and b at all: every line of a kept or deleted, every line of b
+// kept or inserted, each in order and once, and only equal lines kept.
+func replay(t *testing.T, a, b []string, script []Edit) []string {
+	t.Helper()
+	var out []string
+	i, j := 0, 0
+	for n, e := range script {
+		switch e.Op {
+		case Keep:
+			if e.A != i || e.B != j || i >= len(a) || j >= len(b) || a[i] != b[j] {
+				t.Fatalf("step %d of %v keeps (%d, %d) at (%d, %d) of %q and %q", n, script, e.A, e.B, i, j, a, b)
+			}
+			out = append(out, a[i])
+			i, j = i+1, j+1
+		case Delete:
+			if e.A != i || e.B != -1 || i >= len(a) {
+				t.Fatalf("step %d of %v deletes (%d, %d) at (%d, %d) of %q and %q", n, script, e.A, e.B, i, j, a, b)
+			}
+			i++
+		case Insert:
+			if e.A != -1 || e.B != j || j >= len(b) {
+				t.Fatalf("step %d of %v inserts (%d, %d) at (%d, %d) of %q and %q", n, script, e.A, e.B, i, j, a, b)
+			}
+			out = append(out, b[j])
+			j++
+		default:
+			t.Fatalf("step %d of %v has Op %d", n, script, e.Op)
+		}
+	}
+	if i != len(a) || j != len(b) {
+		t.Fatalf("%v stops at (%d, %d) of %q and %q", script, i, j, a, b)
+	}
+	return out
+}
+
+// edits is how many deletions and insertions a script has.
+func edits(script []Edit) (n int) {
+	for _, e := range script {
+		if e.Op != Keep {
+			n++
+		}
+	}
+	return n
+}
+
+// common is the length of the longest common subsequence of a and b, by
+// the textbook table: nothing of Diff's.
+func common(a, b []string) int {
+	row := make([]int, len(b)+1)
+	for i := range a {
+		diagonal := 0
+		for j := range b {
+			above := row[j+1]
+			if a[i] == b[j] {
+				row[j+1] = diagonal + 1
+			} else {
+				row[j+1] = max(row[j+1], row[j])
+			}
+			diagonal = above
+		}
+	}
+	return row[len(b)]
+}
+
+// diffLists is pairs of lists for Diff's laws: unrelated, one an edit of
+// the other, and with a long stretch in common at either end.
+func diffLists(r *rand.Rand, n int) (a, b []string) {
+	k := 2 + n%4
+	a, b = randLines(r, 30, k), randLines(r, 30, k)
+	switch n % 3 {
+	case 1:
+		b = append([]string{}, a...)
+		for range r.Intn(5) {
+			i := r.Intn(len(b) + 1)
+			if r.Intn(2) == 0 || i == len(b) {
+				b = append(b[:i], append([]string{string(rune('a' + r.Intn(k)))}, b[i:]...)...)
+			} else {
+				b = append(b[:i], b[i+1:]...)
+			}
+		}
+	case 2:
+		head, tail := randLines(r, 10, k), randLines(r, 10, k)
+		a = append(append(append([]string{}, head...), a...), tail...)
+		b = append(append(append([]string{}, head...), b...), tail...)
+	}
+	return a, b
+}
+
+// TestLaw_DiffScriptTurnsAIntoB: applying Diff's script to the first list
+// gives the second.
+func TestLaw_DiffScriptTurnsAIntoB(t *testing.T) {
+	r := rand.New(rand.NewSource(3))
+	for n := 0; n < 3000; n++ {
+		a, b := diffLists(r, n)
+		script, err := Diff(a, b)
+		if err != nil {
+			t.Fatalf("Diff(%q, %q): %v", a, b, err)
+		}
+		if got := replay(t, a, b, script); !slices.Equal(got, b) {
+			t.Fatalf("Diff(%q, %q) = %v, which gives %q", a, b, script, got)
+		}
+	}
+}
+
+// TestLaw_DiffIsShortest: no script is shorter. Any script keeps a common
+// subsequence and deletes or inserts every other line, so the shortest has
+// len(a) + len(b) - 2*(the longest common subsequence) edits. The same
+// number both ways round, and none between a list and itself.
+func TestLaw_DiffIsShortest(t *testing.T) {
+	r := rand.New(rand.NewSource(4))
+	for n := 0; n < 3000; n++ {
+		a, b := diffLists(r, n)
+		script, err := Diff(a, b)
+		if err != nil {
+			t.Fatalf("Diff(%q, %q): %v", a, b, err)
+		}
+		if got, want := edits(script), len(a)+len(b)-2*common(a, b); got != want {
+			t.Fatalf("Diff(%q, %q) has %d edits; the shortest script has %d", a, b, got, want)
+		}
+		back, err := Diff(b, a)
+		if err != nil || edits(back) != edits(script) {
+			t.Fatalf("Diff(%q, %q) has %d edits, but %d the other way round (%v)", a, b, edits(script), edits(back), err)
+		}
+		same, err := Diff(a, a)
+		if err != nil || edits(same) != 0 || len(same) != len(a) {
+			t.Fatalf("Diff(%q, itself) = %v, %v", a, same, err)
 		}
 	}
 }

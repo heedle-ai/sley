@@ -7,6 +7,7 @@ package sley
 
 import (
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -40,6 +41,39 @@ func FuzzDistance(f *testing.F) {
 			if wantD, want := min(full, cut+1), full <= cut; d != wantD || within != want {
 				t.Fatalf("Distance(%q, %q, %d) = %d, %v; brute force finds %d, so want %d, %v", string(sa), string(sb), cut, d, within, full, wantD, want)
 			}
+		}
+	})
+}
+
+// FuzzDiff: Myers's algorithm returns the very script the table it
+// replaced returned, step for step, on lists of up to 300 lines, and the
+// script that trying every script picks on lists of up to 6.
+func FuzzDiff(f *testing.F) {
+	f.Add("habct", "haxcdt")
+	f.Add("", "")
+	f.Add("abc", "")
+	f.Add("", "abc")
+	f.Add("abcabba", "cbabac") // Myers's own example
+	f.Add("qcc", "c")          // the common end is kept before anything else
+	f.Add("aaaaaaaa", "aaaa")
+	f.Add("abababab", "babababa")
+	f.Add("xaxbxcxd", "ayaybycyd")
+	f.Fuzz(func(t *testing.T, sa, sb string) {
+		for _, k := range []int{2, 3, 250} {
+			a, b := lines(sa, 300, k), lines(sb, 300, k)
+			got, err := Diff(a, b)
+			want, wantErr := refDiff(a, b)
+			if err != wantErr || !slices.Equal(got, want) {
+				t.Fatalf("Diff(%q, %q) = %v, %v; the reference says %v, %v", a, b, got, err, want, wantErr)
+			}
+		}
+		a, b := lines(sa, 6, 3), lines(sb, 6, 3)
+		got, err := Diff(a, b)
+		if want := bruteDiff(a, b); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("Diff(%q, %q) = %v, %v; trying every script gives %v", a, b, got, err, want)
+		}
+		if n, want := edits(got), len(a)+len(b)-2*bruteCommon(a, b); n != want {
+			t.Fatalf("Diff(%q, %q) has %d edits; trying every common subsequence gives %d", a, b, n, want)
 		}
 	})
 }
