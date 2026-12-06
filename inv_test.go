@@ -63,6 +63,35 @@ func TestInv_DistanceRefusesLongStrings(t *testing.T) {
 	}
 }
 
+// TestInv_DistanceTellsInvalidBytesApart: a byte that isn't valid UTF-8 is
+// one rune of its own, equal to the same byte and to nothing else, so
+// Distance is zero only for strings that are the same bytes.
+func TestInv_DistanceTellsInvalidBytesApart(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"\xff", "\xff", 0},
+		{"\xff", "\xfe", 1},
+		{"\xff", "\uFFFD", 1},       // not the rune it is usually read as
+		{"a\xffb", "ab", 1},         // one rune, though no rune
+		{"\xff\xfe", "\xfe\xff", 1}, // and it swaps like one
+		{"\xc3", "é", 1},            // half an é is one rune, and so is é
+		{"\xc3\xa9", "é", 0},        // both halves are é
+	} {
+		if d := distanceOf(t, c.a, c.b); d != c.want {
+			t.Errorf("Distance(%q, %q) = %d, want %d", c.a, c.b, d, c.want)
+		}
+	}
+	// Such bytes count one each against the size limit, as they always did.
+	if _, within := Distance(strings.Repeat("\xff", MaxDistanceRunes), strings.Repeat("\xff", MaxDistanceRunes), 0); !within {
+		t.Errorf("%d invalid bytes aren't within 0 of themselves", MaxDistanceRunes)
+	}
+	if _, within := Distance(strings.Repeat("\xff", MaxDistanceRunes+1), strings.Repeat("\xff", MaxDistanceRunes+1), 0); within {
+		t.Errorf("%d invalid bytes are past the size limit, and must not be within", MaxDistanceRunes+1)
+	}
+}
+
 // TestInv_DistanceCutOffBoundsTheWork: asking "within 2?" of two strings
 // at the size limit fills a band five cells wide, not the table, whether
 // the strings are near or far.

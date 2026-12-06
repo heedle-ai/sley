@@ -22,6 +22,8 @@ func FuzzDistance(f *testing.F) {
 	f.Add("", "abc", 2)
 	f.Add("é", "e", 1)
 	f.Add("\xff", "\xfe", 0)
+	f.Add("\xff", "\uFFFD", 1)     // a byte that isn't UTF-8 is not U+FFFD written out
+	f.Add("a\xc3", "a\xc3\xa9", 2) // half an é, and the whole of it
 	f.Add("abcdefgh", "badcfehg", 4)
 	f.Add("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", 1)
 	f.Add("kitten", "sitting", -1)
