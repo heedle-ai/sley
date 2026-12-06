@@ -21,12 +21,13 @@ This is `ExampleDistance` in `doc_examples_test.go`, so `go test` checks it.
 - `within` says whether the distance is at most `max`. When it is, `d` is the distance.
 - When it isn't, `d` is `max+1`, not the distance. A caller asking "within 2?" never pays for more than that.
 - A negative `max` is never within, and `d` is then 0. When `max` is the largest `int`, `d` is `max` itself for a string past the size limit, since `max+1` doesn't exist.
-- It counts runes, not bytes: `é` to `e` is 1. A byte that isn't valid UTF-8 counts as one rune, U+FFFD.
+- It counts runes, not bytes: `é` to `e` is 1.
+- A byte that isn't valid UTF-8 counts as one rune of its own, equal to the same byte and to nothing else: `"\xff"` to `"\xfe"` is 1, and so is `"\xff"` to U+FFFD written out. So the distance is zero only when the two strings are the same bytes, whatever they hold.
 - Case matters. Fold the strings first if it shouldn't.
 
 ## Which distance
 
-The unrestricted Damerau-Levenshtein distance (Lowrance and Wagner, 1975), which is a metric: zero only for equal strings, the same both ways round, and never shorter by way of a third string.
+The unrestricted Damerau-Levenshtein distance (Lowrance and Wagner, 1975), which is a metric on strings, valid UTF-8 or not: zero only for equal strings, the same both ways round, and never shorter by way of a third string.
 
 That last law is why it isn't the cheaper "optimal string alignment" distance, which never edits a swapped pair again. There, `ca` to `abc` costs 3. Here it costs 2: swap, then insert the `b`. And since `ca` to `ac` is 1 and `ac` to `abc` is 1, a distance of 3 would break the triangle inequality, so "nearest command" could depend on the order the commands were compared in.
 
@@ -44,7 +45,7 @@ The least cell of a row never falls from one row to the next. So as soon as a wh
 
 | Bound | Value |
 |---|---|
-| Size | Each string is at most `MaxDistanceRunes` (1024) runes. A longer one is never within, even of itself. |
+| Size | Each string is at most `MaxDistanceRunes` (1024) runes, a byte that isn't valid UTF-8 counting as one. A longer one is never within, even of itself. |
 | Unread | A string of more than 4 × 1024 bytes is longer than that whatever it holds, and is refused before it is decoded. |
 | Work | At most 2 × `max` + 1 cells for each rune of `a`, and never more than 1025 × 1025 cells of 4 bytes. |
 | Early stop | The first row of the band that is wholly past `max` ends the work. |
@@ -55,7 +56,8 @@ Asking "within 2?" of two strings at the size limit allocates about 100 KiB when
 
 | What | Test |
 |---|---|
-| It is a metric | `TestLaw_DistanceIsAMetric` |
+| It is a metric, on strings of runes and on strings of any bytes | `TestLaw_DistanceIsAMetric` |
+| A byte that isn't valid UTF-8 is one rune, equal only to the same byte | `TestInv_DistanceTellsInvalidBytesApart` |
 | The cut-off never changes the answer, only how much of it is given | `TestLaw_DistanceCutOffAgrees` |
 | The band gives the whole table's answer, and a breadth-first search's on small strings | `FuzzDistance` |
 | The size limit, and refusing unread | `TestInv_DistanceRefusesLongStrings` |

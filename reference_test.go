@@ -14,11 +14,15 @@ import (
 )
 
 // refDistance is Distance as first written: the whole table, no band.
+// One thing in it is not as first written: it read both strings with
+// []rune, where every byte that isn't valid UTF-8 is U+FFFD, so "\xff" and
+// "\xfe" were no edits apart (the review of roadmap 12, B4). refRunes is
+// today's reading, written a second way.
 func refDistance(a, b string, max int) (d int, within bool) {
 	if max < 0 {
 		return 0, false
 	}
-	ra, rb := []rune(a), []rune(b)
+	ra, rb := refRunes(a), refRunes(b)
 	if len(ra) > MaxDistanceRunes || len(rb) > MaxDistanceRunes {
 		return max + 1, false
 	}
@@ -29,6 +33,19 @@ func refDistance(a, b string, max int) (d int, within bool) {
 		return max + 1, false
 	}
 	return d, true
+}
+
+// refRunes is s in runes, with each byte that isn't valid UTF-8 as its own
+// number past the last rune.
+func refRunes(s string) []rune {
+	var out []rune
+	for i, r := range s {
+		if r == unicode.ReplacementChar && !strings.HasPrefix(s[i:], "\uFFFD") {
+			r = unicode.MaxRune + 1 + rune(s[i])
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // refDamerau is the unrestricted Damerau-Levenshtein distance (Lowrance and
