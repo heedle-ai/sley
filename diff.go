@@ -16,12 +16,22 @@ type Edit struct {
 	A, B int
 }
 
+// maxDiffLines bounds the lines of Diff's two lists together, counting
+// what they both start and end with. With MaxCells it bounds all Diff
+// allocates: a script of at most that many steps, the layers' points (no
+// more than a table of MaxCells has cells, and a row and a column) and
+// the index of layers, under 32 MiB whatever it is given.
+const maxDiffLines = MaxCells / 16
+
 // Diff is a shortest edit script turning a into b: every line of a is kept
 // or deleted, every line of b kept or inserted, in order, with as few
 // deletions and insertions as any script has. Where several are as short,
 // a deletion comes before an insertion. It answers ErrTooBig when the
 // lists, without what they both start and end with, would need a table of
-// more than MaxCells.
+// more than MaxCells, and when the two lists together, with what they
+// share, hold more than MaxCells/16 lines: the script has a step for
+// every line, so without that a long list against a short or an equal one
+// would cost memory with no table to refuse it by.
 //
 // The script is fixed by this rule. The lines both lists start with are
 // kept, then of what is left the lines both end with. Between them, of all
@@ -34,6 +44,9 @@ type Edit struct {
 // so two lists that are nearly alike cost little, and it is never more
 // than the table.
 func Diff(a, b []string) ([]Edit, error) {
+	if len(a) > maxDiffLines || len(b) > maxDiffLines-len(a) {
+		return nil, ErrTooBig
+	}
 	pre := 0
 	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
 		pre++

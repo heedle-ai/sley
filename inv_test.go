@@ -154,7 +154,8 @@ func numbered(prefix string, n int) []string {
 // TestInv_DiffAnswersTooBigPastMaxCells: Diff answers at the limit, for
 // lists with nothing in common, and answers ErrTooBig one line past it
 // without starting. The limit is on what is left between the lines both
-// lists start and end with.
+// lists start and end with. (The other limit, on all the lines together,
+// is TestInv_DiffAllocatesUnderItsBound's.)
 func TestInv_DiffAnswersTooBigPastMaxCells(t *testing.T) {
 	const side = 2048 // side*side is MaxCells
 	if side*side != MaxCells {
@@ -197,7 +198,7 @@ func TestInv_DiffAnswersTooBigPastMaxCells(t *testing.T) {
 	tooBig("short against long, one over", short, append(numbered("b", MaxCells/64), "b+"))
 
 	// What both lists start and end with doesn't count.
-	same := make([]string, 100000)
+	same := make([]string, 50000)
 	for i := range same {
 		same[i] = "same"
 	}
@@ -209,6 +210,69 @@ func TestInv_DiffAnswersTooBigPastMaxCells(t *testing.T) {
 		t.Errorf("at the limit between a common start and end: %d steps, %v", len(script), err)
 	}
 	tooBig("one over between a common start and end", wrap(append(numbered("a", side), "a+")), wrap(b))
+}
+
+// TestInv_DiffAllocatesUnderItsBound: no call to Diff allocates more than
+// 32 MiB. The table is bounded by MaxCells, but the script has a step for
+// every line whatever the table, so the two lists together are bounded
+// too: at maxDiffLines Diff answers, for the shapes that cost most, and
+// one line past it answers ErrTooBig without allocating, even where the
+// table would be empty.
+func TestInv_DiffAllocatesUnderItsBound(t *testing.T) {
+	const limit = 32 << 20
+	if maxDiffLines != MaxCells/16 {
+		t.Fatalf("maxDiffLines is %d; the wiki says MaxCells/16, %d", maxDiffLines, MaxCells/16)
+	}
+	same := make([]string, maxDiffLines/2+1)
+	for i := range same {
+		same[i] = "same"
+	}
+	most := uint64(0)
+	for _, c := range []struct {
+		name string
+		a, b []string
+	}{
+		{"all the lines against none", numbered("a", maxDiffLines), nil},
+		{"none against all the lines", nil, numbered("b", maxDiffLines)},
+		{"all the lines but one against one", numbered("a", maxDiffLines-1), []string{"b"}},
+		{"a list against itself", same[:maxDiffLines/2], same[:maxDiffLines/2]},
+		{"the widest table", numbered("a", 2048), numbered("b", 2048)},
+		{"the longest table", numbered("a", 16), numbered("b", maxDiffLines-16)},
+		{"the longest table, the other way", numbered("a", maxDiffLines-16), numbered("b", 16)},
+		{"64 lines against 65,536", numbered("a", 64), numbered("b", MaxCells/64)},
+	} {
+		var script []Edit
+		var err error
+		n := allocated(func() { script, err = Diff(c.a, c.b) })
+		if err != nil || len(script) == 0 {
+			t.Errorf("%s: %d steps, %v; want an answer", c.name, len(script), err)
+		}
+		if n > limit {
+			t.Errorf("%s: allocated %d bytes; want at most %d", c.name, n, limit)
+		}
+		most = max(most, n)
+		t.Logf("%-36s %8d KiB", c.name, n>>10)
+	}
+	// The wiki's figure is the most any of these costs, to the next MiB.
+	if most>>20 != 24 {
+		t.Errorf("the most any shape allocated is %d MiB; Diff.md says about 24", most>>20)
+	}
+	for _, c := range []struct {
+		name string
+		a, b []string
+	}{
+		{"one line too many against none", numbered("a", maxDiffLines+1), nil},
+		{"none against one line too many", nil, numbered("b", maxDiffLines+1)},
+		{"one line too many between them", numbered("a", maxDiffLines), []string{"b"}},
+		{"a list too long against itself", same, same},
+	} {
+		if script, err := Diff(c.a, c.b); err != ErrTooBig || script != nil {
+			t.Errorf("%s: %d steps, %v; want none, ErrTooBig", c.name, len(script), err)
+		}
+		if n := testing.AllocsPerRun(5, func() { Diff(c.a, c.b) }); n != 0 {
+			t.Errorf("%s: %v allocations before answering ErrTooBig; want none", c.name, n)
+		}
+	}
 }
 
 // TestInv_DiffWorkFollowsTheChange: two lists of 2000 lines that differ in

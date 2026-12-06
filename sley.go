@@ -21,7 +21,7 @@ const (
 	MaxDistanceRunes = 1024
 	// MaxCells bounds the table Diff and Align may fill: the product of
 	// their two lengths (after Diff trims what both lists start and end
-	// with).
+	// with). Diff's two lists together hold at most MaxCells/16 lines.
 	MaxCells = 4 << 20
 	// MaxPattern and MaxText bound Score's pattern and text, in runes.
 	MaxPattern = 64
