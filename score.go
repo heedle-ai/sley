@@ -2,9 +2,9 @@ package sley
 
 import (
 	"math"
-	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Score says how well pattern matches text as a subsequence, ignoring
@@ -17,14 +17,29 @@ import (
 //
 // An empty pattern, one longer than MaxPattern runes, and anything past
 // the first MaxText runes of text match nothing.
+//
+// The score is a sum over the matched runes. Each scores 16. The first,
+// and any that doesn't follow straight on from the one before, scores 8
+// more at the start of a word (the start of the text, after anything that
+// isn't a letter or a digit, or a capital after a small letter) and loses 1
+// for each rune skipped since the match before. One that follows straight
+// on scores 12 more instead. A match never scores less than 1. Of the
+// matches with the best score, the one found has the latest last rune,
+// then the latest rune before it, and so on back.
 func Score(pattern, text string) (score int, positions []int) {
-	p, t := []rune(strings.ToLower(pattern)), []rune(text)
+	// A rune is at most utf8.UTFMax bytes, so a pattern of more bytes than
+	// this is too long whatever it holds, and is refused before it is read.
+	if len(pattern) > utf8.UTFMax*MaxPattern {
+		return 0, nil
+	}
+	p := []rune(strings.ToLower(pattern))
 	if len(p) == 0 || len(p) > MaxPattern {
 		return 0, nil
 	}
-	if len(t) > MaxText {
-		t = t[:MaxText]
-	}
+	// Only the first MaxText runes of text are read. They lie within its
+	// first utf8.UTFMax*MaxText bytes, and nothing past those is decoded.
+	t := []rune(text[:min(len(text), utf8.UTFMax*MaxText)])
+	t = t[:min(len(t), MaxText)]
 	low := make([]rune, len(t))
 	for i, r := range t {
 		low[i] = unicode.ToLower(r)
@@ -108,100 +123,5 @@ func Score(pattern, text string) (score int, positions []int) {
 	return int(max(best, 1)), positions
 }
 
+// isWord says whether r is part of a word: a letter or a digit.
 func isWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
-
-// Doc is a document to rank: an ID the caller chooses and its text.
-type Doc struct{ ID, Text string }
-
-// Hit is a document that matched a query, and how well.
-type Hit struct {
-	ID    string
-	Score float64
-}
-
-// Rank orders docs by how well they match query, by Okapi BM25 (k1 1.2,
-// b 0.75) over lower-cased words (runs of letters and digits). Only
-// documents holding at least one of the query's words are returned, best
-// first, equal scores by ID, at most limit of them (all, if limit is 0 or
-// less). The order documents are given in doesn't matter. It answers
-// ErrTooBig for more than MaxDocs documents or more than MaxRankBytes of
-// text.
-func Rank(query string, docs []Doc, limit int) ([]Hit, error) {
-	if len(docs) > MaxDocs {
-		return nil, ErrTooBig
-	}
-	total := 0
-	for _, d := range docs {
-		if total += len(d.Text); total > MaxRankBytes {
-			return nil, ErrTooBig
-		}
-	}
-	terms := map[string]bool{}
-	for _, w := range words(query) {
-		terms[w] = true
-	}
-	if len(terms) == 0 || len(docs) == 0 {
-		return nil, nil
-	}
-	const k1, b = 1.2, 0.75
-	counts := make([]map[string]int, len(docs))
-	lengths := make([]int, len(docs))
-	holding := map[string]int{} // how many documents hold each term
-	sum := 0
-	for i, d := range docs {
-		ws := words(d.Text)
-		lengths[i] = len(ws)
-		sum += len(ws)
-		c := map[string]int{}
-		for _, w := range ws {
-			if terms[w] {
-				c[w]++
-			}
-		}
-		counts[i] = c
-		for w := range c {
-			holding[w]++
-		}
-	}
-	avg := float64(sum) / float64(len(docs))
-	if avg == 0 {
-		return nil, nil
-	}
-	sorted := make([]string, 0, len(terms))
-	for w := range terms {
-		sorted = append(sorted, w)
-	}
-	sort.Strings(sorted) // a fixed order of addition, so a fixed sum
-	var hits []Hit
-	for i, d := range docs {
-		var s float64
-		for _, w := range sorted {
-			f := float64(counts[i][w])
-			if f == 0 {
-				continue
-			}
-			nq := float64(holding[w])
-			idf := math.Log(1 + (float64(len(docs))-nq+0.5)/(nq+0.5))
-			norm := float64(k1 * (1 - b + float64(b*float64(lengths[i])/avg)))
-			s += float64(idf * float64(f*(k1+1)) / float64(f+norm))
-		}
-		if s > 0 {
-			hits = append(hits, Hit{d.ID, s})
-		}
-	}
-	sort.SliceStable(hits, func(x, y int) bool {
-		if hits[x].Score != hits[y].Score {
-			return hits[x].Score > hits[y].Score
-		}
-		return hits[x].ID < hits[y].ID
-	})
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
-	}
-	return hits, nil
-}
-
-// words are text's runs of letters and digits, lower-cased.
-func words(text string) []string {
-	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !isWord(r) })
-}
