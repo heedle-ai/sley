@@ -4,8 +4,10 @@ import "unicode/utf8"
 
 // Distance is the Damerau-Levenshtein distance between a and b, in runes:
 // the fewest insertions, deletions, substitutions and swaps of two
-// neighbouring runes that turn a into b. It is a metric. A byte that isn't
-// valid UTF-8 counts as one rune, U+FFFD.
+// neighbouring runes that turn a into b. It is a metric on strings, zero
+// only for the same bytes: a byte that isn't valid UTF-8 counts as one rune
+// of its own, equal to the same byte and to nothing else, not even to
+// U+FFFD written out.
 //
 // within says whether the distance is at most max. When it isn't, d is
 // max+1, not the true distance: a caller asking "within 2?" never pays for
@@ -29,7 +31,7 @@ func Distance(a, b string, max int) (d int, within bool) {
 	if len(a) > utf8.UTFMax*MaxDistanceRunes || len(b) > utf8.UTFMax*MaxDistanceRunes {
 		return over, false
 	}
-	ra, rb := []rune(a), []rune(b)
+	ra, rb := runes(a), runes(b)
 	if len(ra) > MaxDistanceRunes || len(rb) > MaxDistanceRunes {
 		return over, false
 	}
@@ -40,6 +42,23 @@ func Distance(a, b string, max int) (d int, within bool) {
 		return over, false
 	}
 	return d, true
+}
+
+// runes is s as Distance compares it: its runes, and each byte that isn't
+// valid UTF-8 as a number past the last rune, a different one for each
+// byte. Two strings give the same runes only if they are the same bytes,
+// which is what makes Distance zero only for equal strings.
+func runes(s string) []rune {
+	out := make([]rune, 0, utf8.RuneCountInString(s)) // which counts such a byte as one rune too
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			r = utf8.MaxRune + 1 + rune(s[i])
+		}
+		out = append(out, r)
+		i += size
+	}
+	return out
 }
 
 // damerau is the unrestricted Damerau-Levenshtein distance between a and b

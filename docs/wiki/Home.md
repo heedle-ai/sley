@@ -21,7 +21,7 @@ The inputs are often text a hostile web page controls, so every function has a s
 | Function | Limit | Past it |
 |---|---|---|
 | `Distance` | `MaxDistanceRunes`: 1024 runes a string | never within |
-| `Diff` | `MaxCells`: 4,194,304 as the product of the two lengths, without the common start and end | `ErrTooBig` |
+| `Diff` | `MaxCells`: 4,194,304 as the product of the two lengths, without the common start and end; and `MaxCells`/16, 262,144 lines, in the two lists together | `ErrTooBig` |
 | `Align` | `MaxCells`: 4,194,304 as the product of the two lengths | `ErrTooBig` |
 | `Score` | `MaxPattern`: 64 runes of pattern; `MaxText`: the first 1024 runes of text | no match |
 | `Rank` | `MaxDocs`: 10,000 documents; `MaxRankBytes`: 16 MiB of query, IDs and text | `ErrTooBig` |
