@@ -24,12 +24,36 @@ var alphabets = [][]rune{
 	[]rune("aé日𝄞 -A"),
 }
 
+// byteAlphabets are for strings that needn't be UTF-8: letters, bytes that
+// are never part of UTF-8, the two bytes of é and the three of U+FFFD, so a
+// string may hold whole runes, halves of them, and the rune an invalid byte
+// is usually read as.
+var byteAlphabets = [][]rune{
+	{'a', 0xff, 0xfe},
+	{'a', 0xff, 0xc3, 0xa9, 0xef, 0xbf, 0xbd},
+}
+
+// bytesOf is the string whose bytes are s: each element of s is one byte.
+func bytesOf(s []rune) string {
+	out := make([]byte, len(s))
+	for i, b := range s {
+		out[i] = byte(b)
+	}
+	return string(out)
+}
+
 // distance is the true distance: Distance with a cut-off nothing reaches.
 func distance(t *testing.T, a, b []rune) int {
 	t.Helper()
-	d, within := Distance(string(a), string(b), MaxDistanceRunes)
+	return distanceOf(t, string(a), string(b))
+}
+
+// distanceOf is distance for strings as they are, UTF-8 or not.
+func distanceOf(t *testing.T, a, b string) int {
+	t.Helper()
+	d, within := Distance(a, b, MaxDistanceRunes)
 	if !within {
-		t.Fatalf("Distance(%q, %q, %d) isn't within", string(a), string(b), MaxDistanceRunes)
+		t.Fatalf("Distance(%q, %q, %d) isn't within", a, b, MaxDistanceRunes)
 	}
 	return d
 }
@@ -55,22 +79,42 @@ func edited(r *rand.Rand, alphabet, s []rune, n int) []rune {
 
 // TestLaw_DistanceIsAMetric: zero only for equal strings, symmetric, and
 // the triangle inequality. The last is what tells this distance from the
-// cheaper "optimal string alignment", which breaks it on ca, ac, abc.
+// cheaper "optimal string alignment", which breaks it on ca, ac, abc. The
+// law is over strings, byte for byte: it holds for strings that aren't
+// UTF-8 as well, where a byte that is no rune is one rune of its own.
 func TestLaw_DistanceIsAMetric(t *testing.T) {
-	check := func(a, b, c []rune) {
+	checkStrings := func(a, b, c string) {
 		t.Helper()
-		ab, ba, bc, ac := distance(t, a, b), distance(t, b, a), distance(t, b, c), distance(t, a, c)
-		if (ab == 0) != (string(a) == string(b)) {
-			t.Fatalf("Distance(%q, %q) = %d: zero must mean equal", string(a), string(b), ab)
+		ab, ba, bc, ac := distanceOf(t, a, b), distanceOf(t, b, a), distanceOf(t, b, c), distanceOf(t, a, c)
+		if (ab == 0) != (a == b) {
+			t.Fatalf("Distance(%q, %q) = %d: zero must mean equal", a, b, ab)
 		}
 		if ab != ba {
-			t.Fatalf("Distance(%q, %q) = %d, but %d the other way round", string(a), string(b), ab, ba)
+			t.Fatalf("Distance(%q, %q) = %d, but %d the other way round", a, b, ab, ba)
 		}
 		if ac > ab+bc {
-			t.Fatalf("triangle: Distance(%q, %q) = %d, more than %d by way of %q (%d + %d)", string(a), string(c), ac, ab+bc, string(b), ab, bc)
+			t.Fatalf("triangle: Distance(%q, %q) = %d, more than %d by way of %q (%d + %d)", a, c, ac, ab+bc, b, ab, bc)
 		}
 	}
+	check := func(a, b, c []rune) {
+		t.Helper()
+		checkStrings(string(a), string(b), string(c))
+	}
 	check([]rune("ca"), []rune("ac"), []rune("abc"))
+	// Bytes that aren't UTF-8: each is one rune, equal only to itself.
+	checkStrings("\xff", "\xfe", "\uFFFD")
+	rb := rand.New(rand.NewSource(11))
+	for n := 0; n < 4000; n++ {
+		alphabet := byteAlphabets[n%len(byteAlphabets)]
+		a := randRunes(rb, alphabet, 12)
+		b, c := randRunes(rb, alphabet, 12), randRunes(rb, alphabet, 12)
+		if n%2 == 0 {
+			b = edited(rb, alphabet, a, 3)
+			c = edited(rb, alphabet, b, 3)
+		}
+		checkStrings(bytesOf(a), bytesOf(b), bytesOf(c))
+		checkStrings(bytesOf(a), bytesOf(a), bytesOf(b))
+	}
 	r := rand.New(rand.NewSource(1))
 	for n := 0; n < 4000; n++ {
 		alphabet := alphabets[n%len(alphabets)]

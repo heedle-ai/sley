@@ -73,11 +73,12 @@ Running Myers from the ends, and the walk from the start, is what makes the scri
 
 | Bound | Value |
 |---|---|
-| Size | The two lists, without what they both start and end with, may have at most `MaxCells` (4,194,304) as the product of their lengths: 2048 lines against 2048, or 64 against 65,536. Past that `Diff` answers `ErrTooBig` before doing or allocating anything. |
+| Table | The two lists, without what they both start and end with, may have at most `MaxCells` (4,194,304) as the product of their lengths: 2048 lines against 2048, or 64 against 65,536. Past that `Diff` answers `ErrTooBig` before allocating anything. |
+| Lines | The two lists together, with what they both start and end with, may hold at most `MaxCells`/16 (262,144) lines. Past that `Diff` answers `ErrTooBig` before reading a line. The script has a step for every line, so without this a long list against an empty one, or against itself, has no table to be refused by. |
 | Work | For lists d edits apart, about (n + m) × d steps, and never more points than a table of (n+1) × (m+1) has cells: a round with d edits holds one point for each way to split them into at most n deletions and at most m insertions. |
-| Memory | 4 bytes for each point kept, in blocks that are never copied; 4 bytes for each line; and the script, which has at most n + m steps. |
+| Memory | 4 bytes for each point kept, in blocks that are never copied; 4 bytes for each line; and the script, 24 bytes a step and at most a step for each line of both lists. Never more than 32 MiB, whatever `Diff` is given. |
 
-Two lists of 2000 lines that differ in three allocate about 130 KiB: the script, one block of points and the index of rounds. A table of every pair of lines would be 16 MiB. `TestInv_DiffWorkFollowsTheChange` holds that under 512 KiB. At the limit, 2048 lines against 2048 with nothing in common, `Diff` allocates about 16 MiB, as the table would.
+Two lists of 2000 lines that differ in three allocate about 130 KiB: the script, one block of points and the index of rounds. A table of every pair of lines would be 16 MiB. `TestInv_DiffWorkFollowsTheChange` holds that under 512 KiB. At the table's limit, 2048 lines against 2048 with nothing in common, `Diff` allocates about 16 MiB, as the table would. The most any call allocates is about 24 MiB: 16 lines against 262,128 with nothing in common, which is at both limits at once (17 MiB of points, 6 MiB of script, 1 MiB for the index of rounds). 262,144 lines against none allocate about 8 MiB. `TestInv_DiffAllocatesUnderItsBound` measures these and holds every call under 32 MiB.
 
 ## Laws and guards
 
@@ -86,7 +87,8 @@ Two lists of 2000 lines that differ in three allocate about 130 KiB: the script,
 | Applying the script to the first list gives the second | `TestLaw_DiffScriptTurnsAIntoB` |
 | No script is shorter | `TestLaw_DiffIsShortest` |
 | It is the script the rule names: the one the table it replaced returned, and the one that trying every script picks on small lists | `FuzzDiff` |
-| The size limit, refused before any work | `TestInv_DiffAnswersTooBigPastMaxCells` |
+| The table's limit, refused before any work | `TestInv_DiffAnswersTooBigPastMaxCells` |
+| The limit on all the lines, and what any call allocates | `TestInv_DiffAllocatesUnderItsBound` |
 | The work follows the change | `TestInv_DiffWorkFollowsTheChange` |
 | Each round holds exactly the furthest points | `TestInv_DiffLayersHoldTheFurthestPoints` |
 
